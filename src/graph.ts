@@ -641,7 +641,8 @@ export const indexPassages = Effect.fn("indexPassages")(function*(generation: Ge
       const text = (segments.get(documentId) ?? []).sort((a,b) => a.index - b.index).map(s => s.content).join("")
       if (digest(text) !== sourceHash) return yield* Effect.fail(new Error(`Incomplete source: ${documentId}`))
       const supported = (byDoc.get(documentId) ?? []).sort((a,b) => a.id.localeCompare(b.id))
-      const documentKey = digest(canonicalJSON([passageScope(), documentId, sourceHash, title, supported.map(c => [c.id, context[c.id] ?? ""])]))
+      const documentKey = digest(canonicalJSON([passageScope(), documentId, sourceHash, title,
+        supported.map(c => [c.id, c.statement, c.evidence, context[c.id] ?? ""])]))
       documents[documentId] = documentKey
       for (let start = 0; start < text.length;) {
         let end = Math.min(text.length, start + 1300)
@@ -711,7 +712,10 @@ const poolFor = (top: number) => Math.max(60, top * 3)
 
 const rankSources = (channels: readonly (readonly SearchMatch[])[], top: number) => {
   const pool = poolFor(top)
-  const ranked = new Map<string, Omit<SearchMatch, "passage"> & { score: number; passage: string | null; entities: string[] }>()
+  const ranked = new Map<string, Omit<SearchMatch, "passage"> & {
+    score: number; passage: string | null; entities: string[]
+    claim?: Pick<typeof Claim.Type, "id" | "subject" | "object" | "statement" | "relation" | "documentId">
+  }>()
   for (const channel of channels) {
     const seen = new Set<string>()
     for (const hit of channel) {
@@ -831,15 +835,17 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
         .varAs("related", related)
         .varAs("rows", g().n(NodeRef.var("related")).project(hitFields))
         .varAs("claims", g().n(NodeRef.var("related")).in("EVIDENCE").hasLabel("KnowledgeClaim").where(claimFilter)
-          .project(props("documentId", "evidence")))
+          .project(props("documentId", "id", "evidence")))
         .returning(["rows", "claims"]), Schema.Struct({
         rows: Schema.NullOr(Schema.Array(Hit)),
-        claims: Schema.NullOr(Schema.Array(Schema.Struct({ documentId: Schema.String, evidence: ClaimEvidence }))),
+        claims: Schema.NullOr(Schema.Array(Schema.Struct({ documentId: Schema.String, id: Schema.String, evidence: ClaimEvidence }))),
       }))
       const claims = Map.groupBy(result.claims ?? [], claim => claim.documentId)
-      channels.push((result.rows ?? []).map(hit => ({
-        ...hit, passage: claims.get(hit.documentId)?.[0]?.evidence[0]?.quote,
-      })))
+      channels.push((result.rows ?? []).map(hit => {
+        const claim = claims.get(hit.documentId)?.[0]
+        const evidence = claim?.evidence[0]
+        return { ...hit, claimId: claim?.id, start: evidence?.start, end: evidence?.end, passage: evidence?.quote }
+      }))
     }
   }
   if (semantic) {
@@ -870,7 +876,7 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
           for (let i = 0; i < vector.length; i++) dot += vector[i]! * values[offset + i]!
           if (dot > similarity) { similarity = dot; best = j }
         }
-        if (best >= 0) ranked.push({ ...doc, similarity, ...spans[best]! })
+        if (best >= 0) ranked.push({ ...doc, similarity, ...spans[best]!, claimId: spans[best]!.claimId })
       }
       channels.push(ranked.sort((a, b) => b.similarity - a.similarity))
     } else if (metadata.embeddingModel && models.embeddingsAvailable && metadata.claims > 0) {
@@ -883,12 +889,12 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
         const result = yield* helix.read("search_vector", readBatch().varAs("rows", candidates
           .vectorSearchWith("KnowledgeClaim", "embedding", PropertyValue.f32Array([...vectors[0]]), k, scope)
           .bind("claim").out("EVIDENCE").hasLabel("KnowledgeSource").where(sourceFilter).projectBindings([
-            ...boundHitFields, BindingProjection.binding("claim", "evidence", "evidence"),
+            ...boundHitFields, BindingProjection.binding("claim", "evidence", "evidence"), BindingProjection.binding("claim", "id", "claimId"),
           ]))
-          .returning(["rows"]), Rows(Schema.Struct({ ...Hit.fields, evidence: ClaimEvidence })))
+          .returning(["rows"]), Rows(Schema.Struct({ ...Hit.fields, evidence: ClaimEvidence, claimId: Schema.String })))
         const hits = result.rows ?? []
         if (new Set(hits.map(hit => hit.documentId)).size >= poolFor(top) || k === metadata.claims) {
-          channels.push(hits.map(({ evidence, ...hit }) => ({ ...hit, passage: evidence[0]?.quote })))
+          channels.push(hits.map(({ evidence, ...hit }) => ({ ...hit, passage: evidence[0]?.quote, start: evidence[0]?.start, end: evidence[0]?.end })))
           break
         }
       }
@@ -905,13 +911,13 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
       BindingProjection.current("name", "name"),
       BindingProjection.current("aliases", "aliases"),
     ]))
-    .varAs("claims", matchedSources.in("EVIDENCE").hasLabel("KnowledgeClaim").project(props("documentId", "subject", "object")))
+    .varAs("claims", matchedSources.in("EVIDENCE").hasLabel("KnowledgeClaim").project(props("id", "documentId", "subject", "object", "relation", "statement")))
     .varAs("segments", matchedSources.in("TEXT_OF").hasLabel("KnowledgeText").project(props("documentId", "index", "content")))
     .returning(["entities", "claims", "segments"]), Schema.Struct({
     entities: Schema.NullOr(Schema.Array(Schema.Struct({
       documentId: Schema.String, entityId: Schema.String, name: Schema.String, aliases: Schema.Array(Schema.String),
     }))),
-    claims: Schema.NullOr(Schema.Array(Schema.Struct({ documentId: Schema.String, subject: Schema.String, object: Schema.NullOr(Schema.String) }))),
+    claims: Schema.NullOr(Schema.Array(Schema.Struct({ id: Schema.String, documentId: Schema.String, subject: Schema.String, object: Schema.NullOr(Schema.String), relation: Schema.String, statement: Schema.String }))),
     segments: Schema.NullOr(Schema.Array(Segment)),
   }))
   const entitiesByDocument = Map.groupBy(result.entities ?? [], row => row.documentId)
@@ -941,8 +947,9 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
     const match = exact >= 0 ? exact : lower.indexOf(term ?? "")
     const start = hit.start ?? Math.max(0, source.indexOf(section) + Math.max(0, match - 250))
     const end = hit.end ?? Math.min(source.length, start + 1300)
+    const claim = hit.claimId ? claimsByDocument.get(hit.documentId)?.find(c => c.id === hit.claimId) : undefined
     return {
-      ...hit, start, end, passage: source.slice(start, end),
+      ...hit, start, end, passage: source.slice(start, end), claim,
       entities: [...new Set(ranked.map(row => row.name))],
     }
   })

@@ -147,6 +147,7 @@ const searchCommand = Command.make("search", {
   for (const hit of hits) {
     const at = hit.start === undefined ? "" : `  --at ${hit.start}`
     yield* Console.log(`\n${hit.title} [${hit.documentId}]${at}  Score ${hit.score.toFixed(3)}`)
+    if (hit.claim) yield* Console.log(`   ${hit.claim.relation}  ${hit.claim.statement}`)
     if (hit.entities.length) yield* Console.log(`   About ${hit.entities.slice(0, 8).join(" · ")}`)
     if (hit.passage) yield* Console.log(`   ${excerpt(hit.passage, query)}`)
   }
