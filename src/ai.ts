@@ -19,6 +19,7 @@ export class IncompleteGeneration extends Schema.TaggedError<IncompleteGeneratio
 /** OpenRouter takes ~10 decision requests a second from here before latency climbs; starts are spaced this far apart. */
 const DECISION_GAP = "100 millis"
 export const EMBED_BATCH = 64
+export const LOCAL_EMBEDDING = { model: "potion-base-8m", dimensions: 256 }
 const retryTransient = { schedule: Schedule.exponential("600 millis"), times: 8, while: (error: AiError.AiError) => error.isRetryable }
 
 // Readers require no model key.
@@ -31,6 +32,7 @@ const requireKey = (name: string, method: string) =>
 
 export class Models extends Context.Service<Models, {
   readonly embeddingsAvailable: boolean
+  readonly embedLocal: (texts: string[]) => Effect.Effect<Float32Array[], Error>
   /** Answers every decision it can; a refused or invalid decision is an `Unanswered` outcome, not a failure. */
   readonly decide: <Input extends Schema.Top, Decisions extends Record<string, Decision.Any>>(
     definition: Decision.Definition<Input, Decisions>,
@@ -112,7 +114,12 @@ export class Models extends Context.Service<Models, {
       // A UTF-8 byte is a conservative upper bound for one byte-tokenizer token.
       return { inputBytes: model.context_length - output, outputTokens: output }
     }).pipe(Effect.mapError(error => new Error(String(error)))))
-    return Models.of({ decide, generate, embed, embeddingsAvailable, capacity, usage: Ref.get(usage) })
+    const embedLocal = (texts: string[]) => Effect.tryPromise(async () => {
+      const model: { embed: (input: string[]) => Promise<Float32Array[]> } = require("@yarflam/potion-base-8m")
+      return model.embed(texts)
+    }).pipe(Effect.tap(() => add({ embedded: texts.length })))
+
+    return Models.of({ decide, generate, embed, embedLocal, embeddingsAvailable, capacity, usage: Ref.get(usage) })
   }))
 
   static readonly live = Layer.unwrap(Effect.gen(function*() {

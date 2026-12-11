@@ -4,7 +4,7 @@ Exo extracts observations from original documents, then maps those retained obse
 
 ## Run
 
-Requires Bun, the installed dependencies, Helix, and EXO_TENANT. Model calls require OPENROUTER_API_KEY. Set HELIX_URL to use an existing server. Configuration lives in .env; source text and extraction artifacts are private and gitignored.
+Requires Bun, the installed dependencies, Helix, and EXO_TENANT. Extraction and verification require OPENROUTER_API_KEY. Set HELIX_URL to use an existing server. Configuration lives in .env; source text and extraction artifacts are private and gitignored.
 
 ```sh
 bun exo.ts extract /path/to/source-json
@@ -13,6 +13,7 @@ bun exo.ts map /path/printed/by/extract --ontology ontology.json
 bun exo.ts stats --generation <id>
 bun exo.ts activate <id>
 bun exo.ts ingest /path/to/new-source-json
+bun exo.ts embed
 bun exo.ts search 'garden planner' --entity Atlas
 bun exo.ts walk 'Garden Planner'
 ```
@@ -20,6 +21,8 @@ bun exo.ts walk 'Garden Planner'
 Source files contain id, title, and content. They can also carry kind, source, url, category, salience, and metadata. Source ids must be unique within an input directory. Replacing changed text requires ingest --replace. Extraction does not receive the ontology. Its free-form kinds and predicates remain available even when the current ontology cannot map them.
 
 Ontology types have name, description, match and identityNamespaces. Relation definitions have name, description, match, from and to. Match lists contain exact extracted kinds or predicates. The reserved endpoint type value denotes a literal value. Unmatched or ambiguous observations remain retained and unmapped. Identity namespaces apply only to explicitly evidenced identifiers; without one, entities remain source-local rather than merging on a name. Alias lookup preserves punctuation and non-Latin characters.
+
+`exo embed` builds a local Potion index of supported claims for the current generation. Run it again after changing generations. `exo stats` reports local coverage. Optional search phrases in `.exo/<tenant SHA-256>/retrieval-context.json` map claim IDs to text used only for indexing. Search returns the original evidence. A generation with OpenAI vectors and a configured key uses its OpenAI index first.
 
 ## Revise and rebuild
 

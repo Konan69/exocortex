@@ -1,11 +1,11 @@
 import { BatchCondition, BindingProjection, g, NodeRef, Predicate, PropertyProjection, PropertyValue, readBatch, sub, type WriteBatch, writeBatch } from "@helix-db/helix-db"
 import { randomUUID } from "node:crypto"
 import { Array as Arr, Console, Effect, Schema } from "effect"
-import { mkdir } from "node:fs/promises"
+import { mkdir, rename, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { Settings } from "./config.ts"
 import { Helix, type HelixError } from "./helix.ts"
-import { EMBED_BATCH, Models } from "./ai.ts"
+import { EMBED_BATCH, LOCAL_EMBEDDING, Models } from "./ai.ts"
 import { checked, io, judgeCandidates, readJSON, saveJSON } from "./extraction.ts"
 import { canonicalJSON, comparability, digest, entityKey, Evidence, ExtractedEntity, ExtractionRecord, GenerationRecord, hasExtraction, lookupName, mapExtraction, Ontology, Retirement, Source, validateOntology, validateRecord, Verdict } from "./knowledge.ts"
 
@@ -539,6 +539,40 @@ export const claims = Effect.fn("claims")(function*(generation: string, entityId
   return result.rows ?? []
 })
 
+// Row order comes from the immutable generation, never the store's traversal order.
+export const localIndex = Effect.fn("localIndex")(function*(generation: Generation) {
+  const dir = join((yield* Settings).root, ".exo", digest(tenant()))
+  const path = join(dir, `${generation.id}-${LOCAL_EMBEDDING.model}.f32`)
+  const rows = generation.mappingVerdicts.filter(v => v.verdict === "supported")
+  const file = Bun.file(path)
+  const ready = rows.length > 0 && rows.length === generation.claims && file.size === rows.length * LOCAL_EMBEDDING.dimensions * 4
+  return { dir, path, file, rows, ready }
+})
+
+export const embedLocal = Effect.fn("embedLocal")(function*(generation: Generation) {
+  const { dir, path, rows } = yield* localIndex(generation)
+  const stored = new Map((yield* claims(generation.id)).map(c => [c.id, c.statement]))
+  if (!rows.length || stored.size !== generation.claims || rows.length !== stored.size || rows.some(r => !stored.has(r.claimId))) {
+    return yield* Effect.fail(new Error("Stored claims do not match this generation"))
+  }
+  const notes = join(dir, "retrieval-context.json")
+  const context = (yield* io(() => Bun.file(notes).exists())) ? yield* readJSON(notes, Schema.Record(Schema.String, Schema.String)) : {}
+  const models = yield* Models
+  const vectors = yield* models.embedLocal(rows.map(({ claimId }) => [stored.get(claimId), context[claimId]].join(" ")))
+  const data = new Float32Array(rows.length * LOCAL_EMBEDDING.dimensions)
+  if (vectors.length !== rows.length || vectors.some(v => v.length !== LOCAL_EMBEDDING.dimensions || !v.every(Number.isFinite) || !v.some(x => x !== 0))) {
+    return yield* Effect.fail(new Error("Incomplete local embeddings"))
+  }
+  vectors.forEach((vector, i) => data.set(vector, i * vector.length))
+  yield* io(async () => {
+    await mkdir(dir, { recursive: true })
+    const tmp = path + "." + randomUUID()
+    await writeFile(tmp, data, { mode: 0o600 })
+    await rename(tmp, path)
+  })
+  return { generation: generation.id, model: LOCAL_EMBEDDING.model, embedded: rows.length }
+})
+
 const Hit = Schema.Struct({ documentId: Schema.String, title: Schema.String, kind: Schema.String, source: Schema.String })
 const hitFields = props("documentId", "title", "kind", "source")
 const boundHitFields = hitFields.map(field => BindingProjection.current(field.source, field.source))
@@ -698,8 +732,34 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
           break
         }
       }
-    } else if (mode === "vector") return yield* Effect.fail(new Error("Vector retrieval requires claim embeddings in this generation and OPENAI_API_KEY"))
-    else yield* Console.error("Vector channel unavailable; using text and graph retrieval.")
+    } else {
+      const index = yield* localIndex(metadata)
+      if (index.ready) {
+        const [vector] = yield* models.embedLocal([query])
+        if (!vector || vector.length !== LOCAL_EMBEDDING.dimensions) return yield* Effect.fail(new Error("Missing local query embedding"))
+        const data = new Float32Array(yield* io(() => index.file.arrayBuffer()))
+        const docs = yield* helix.read("local_vector_sources", readBatch().varAs("rows", sources.project(hitFields)).returning(["rows"]), Rows(Hit))
+        const eligible = new Map(docs.rows?.map(doc => [doc.documentId, doc]))
+        const best = new Map<string, { score: number; claimId: string }>()
+        index.rows.forEach(({ documentId, claimId }, i) => {
+          if (!eligible.has(documentId)) return
+          let score = 0
+          for (let j = 0; j < vector.length; j++) score += vector[j]! * data[i * vector.length + j]!
+          if (score > (best.get(documentId)?.score ?? 0)) best.set(documentId, { score, claimId })
+        })
+        // Weak semantic matches displaced exact names in the ranking evaluation.
+        const limit = mode === "hybrid" && channels.some(channel => channel.length >= 10) ? 3 : poolFor(top)
+        const ranked = [...best.values()].sort((a, b) => b.score - a.score).slice(0, limit)
+        if (ranked.length) {
+          const matches = g().nWithLabelWhere("KnowledgeClaim", Predicate.isIn("key", ranked.map(r => `${scope}:${r.claimId}`)))
+          const result = yield* helix.read("local_vector_evidence", readBatch().varAs("rows", matches.project(props("id", "documentId", "evidence"))).returning(["rows"]),
+            Rows(Schema.Struct({ id: Schema.String, documentId: Schema.String, evidence: ClaimEvidence })))
+          const hits = new Map(result.rows?.map(r => [r.id, { ...eligible.get(r.documentId)!, passage: r.evidence[0]?.quote }]))
+          channels.push(ranked.map(r => hits.get(r.claimId)!))
+        }
+      } else if (mode === "vector") return yield* Effect.fail(new Error("No usable vectors for this generation. Run exo embed or configure its OpenAI embeddings."))
+      else yield* Console.error("Vector channel unavailable; using text and graph retrieval.")
+    }
   }
   const hits = rankSources(channels, top)
   if (!hits.length) return hits

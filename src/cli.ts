@@ -3,7 +3,7 @@ import { Console, Effect, Option } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { ARTICLE_TEXT_SECTION, readBookmarks } from "./bookmarks.ts"
 import { Settings } from "./config.ts"
-import { Models } from "./ai.ts"
+import { LOCAL_EMBEDDING, Models } from "./ai.ts"
 import { checked, draftOntology, extractCorpus, readCorpus, readJSON, readRecords, saveJSON, sourcesIn } from "./extraction.ts"
 import * as Graph from "./graph.ts"
 import { canonicalJSON, digest, hasExtraction, Ontology, pendingRecord, validateOntology } from "./knowledge.ts"
@@ -75,9 +75,15 @@ const ontologyCommand = Command.make("ontology", { generation: selected }, input
 const activateCommand = Command.make("activate", { generation: Argument.String("generation") }, input => Effect.gen(function*() {
   yield* Graph.activate(input.generation, (yield* Graph.currentGeneration()) ?? null)
 }))
+const embedCommand = Command.make("embed", { generation: selected }, input => Effect.gen(function*() {
+  yield* print(yield* Graph.embedLocal(yield* Graph.loadGeneration(yield* generationOf(input.generation))))
+})).pipe(Command.withDescription("Index supported claims locally without changing the graph or using an API key"))
 const statsCommand = Command.make("stats", { generation: selected, json }, input => Effect.gen(function*() {
-  const { ontology, mappingVerdicts, ...counts } = yield* Graph.loadGeneration(yield* generationOf(input.generation))
-  yield* print({ ...counts, documentsMapped: counts.documentsMapped ?? counts.documents, documentsPending: counts.documentsPending ?? 0,
+  const generation = yield* Graph.loadGeneration(yield* generationOf(input.generation))
+  const { ontology, mappingVerdicts, ...counts } = generation
+  const local = yield* Graph.localIndex(generation)
+  yield* print({ ...counts, localEmbeddings: local.ready ? { model: LOCAL_EMBEDDING.model, claims: local.rows.length } : null,
+    documentsMapped: counts.documentsMapped ?? counts.documents, documentsPending: counts.documentsPending ?? 0,
     retired: counts.retired ?? [], ontology: ontology.name, mappingHeld: mappingVerdicts.filter(verdict => verdict.verdict !== "supported").length })
 }))
 const docsCommand = Command.make("docs", { generation: selected, json, ...filters }, input => Effect.gen(function*() {
@@ -204,7 +210,7 @@ const bookmarksCommand = Command.make("bookmarks", {
 })).pipe(Command.withDescription("Import X bookmarks and extract pending article bookmarks"))
 
 export const exo = Command.make("exo").pipe(Command.withDescription("Source observations, versioned ontology mapping and evidence-backed knowledge graphs"),
-  Command.withSubcommands([extractCommand, mapCommand, rebalanceCommand, ingestCommand, ontologyCommand, activateCommand, statsCommand, docsCommand, showCommand, entitiesCommand, walkCommand, searchCommand, bookmarksCommand]))
+  Command.withSubcommands([extractCommand, mapCommand, rebalanceCommand, ingestCommand, ontologyCommand, activateCommand, embedCommand, statsCommand, docsCommand, showCommand, entitiesCommand, walkCommand, searchCommand, bookmarksCommand]))
 export const run = (argv: ReadonlyArray<string>) => Effect.gen(function*() {
   yield* Command.runWith(exo, { version: "3.0.0" })(argv)
   const usage = yield* (yield* Models).usage
