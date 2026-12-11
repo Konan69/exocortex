@@ -755,6 +755,9 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
           const result = yield* helix.read("local_vector_evidence", readBatch().varAs("rows", matches.project(props("id", "documentId", "evidence"))).returning(["rows"]),
             Rows(Schema.Struct({ id: Schema.String, documentId: Schema.String, evidence: ClaimEvidence })))
           const hits = new Map(result.rows?.map(r => [r.id, { ...eligible.get(r.documentId)!, passage: r.evidence[0]?.quote }]))
+          // Preserve the first result when both the body and title searches agree.
+          const first = channels[0]?.[0]
+          if (first && first.documentId === channels[1]?.[0]?.documentId) channels.push([first])
           channels.push(ranked.map(r => hits.get(r.claimId)!))
         }
       } else if (mode === "vector") return yield* Effect.fail(new Error("No usable vectors for this generation. Run exo embed or configure its OpenAI embeddings."))
