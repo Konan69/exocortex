@@ -3,7 +3,7 @@ import { Console, Effect, Option } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { ARTICLE_TEXT_SECTION, readBookmarks } from "./bookmarks.ts"
 import { Settings } from "./config.ts"
-import { LOCAL_EMBEDDING, Models } from "./ai.ts"
+import { Models } from "./ai.ts"
 import { checked, draftOntology, extractCorpus, readCorpus, readJSON, readRecords, saveJSON, sourcesIn } from "./extraction.ts"
 import * as Graph from "./graph.ts"
 import { canonicalJSON, digest, hasExtraction, Ontology, pendingRecord, validateOntology } from "./knowledge.ts"
@@ -68,21 +68,22 @@ const draftCommand = Command.make("draft", { directory, output: Flag.String("out
 const reviseCommand = Command.make("revise", { ontology: Flag.File("ontology", { mustExist: true }), generation: selected }, input => Effect.gen(function*() {
   yield* print(yield* Graph.revise(yield* generationOf(input.generation), yield* readJSON(input.ontology, Ontology)))
 })).pipe(Command.withDescription("Replay revised rules on frozen observations without extraction calls or writes"))
-const ontologyCommand = Command.make("ontology", { generation: selected }, input => Effect.gen(function*() {
-  yield* print((yield* Graph.loadGeneration(yield* generationOf(input.generation))).ontology)
+const ontologyCommand = Command.make("ontology", { generation: selected, summary: Flag.Boolean("summary") }, input => Effect.gen(function*() {
+  const definition = (yield* Graph.loadGeneration(yield* generationOf(input.generation))).ontology
+  yield* print(input.summary ? { types: definition.types.map(t => t.name), relations: definition.relations.map(({name,from,to}) => ({name,from,to})) } : definition)
 })).pipe(Command.withSubcommands([draftCommand, reviseCommand]))
 
 const activateCommand = Command.make("activate", { generation: Argument.String("generation") }, input => Effect.gen(function*() {
   yield* Graph.activate(input.generation, (yield* Graph.currentGeneration()) ?? null)
 }))
 const embedCommand = Command.make("embed", { generation: selected }, input => Effect.gen(function*() {
-  yield* print(yield* Graph.embedLocal(yield* Graph.loadGeneration(yield* generationOf(input.generation))))
-})).pipe(Command.withDescription("Index supported claims locally without changing the graph or using an API key"))
+  yield* print(yield* Graph.indexPassages(yield* Graph.loadGeneration(yield* generationOf(input.generation))))
+})).pipe(Command.withDescription("Embed new and changed source passages and supported claims with Workers AI"))
 const statsCommand = Command.make("stats", { generation: selected, json }, input => Effect.gen(function*() {
   const generation = yield* Graph.loadGeneration(yield* generationOf(input.generation))
   const { ontology, mappingVerdicts, ...counts } = generation
-  const local = yield* Graph.localIndex(generation)
-  yield* print({ ...counts, localEmbeddings: local.ready ? { model: LOCAL_EMBEDDING.model, claims: local.rows.length } : null,
+  const index = yield* Graph.passageIndex(generation)
+  yield* print({ ...counts, retrieval: index ? { ...index, documents: Object.keys(index.documents).length } : null,
     documentsMapped: counts.documentsMapped ?? counts.documents, documentsPending: counts.documentsPending ?? 0,
     retired: counts.retired ?? [], ontology: ontology.name, mappingHeld: mappingVerdicts.filter(verdict => verdict.verdict !== "supported").length })
 }))
@@ -95,20 +96,29 @@ const docsCommand = Command.make("docs", { generation: selected, json, ...filter
     return { id, title, kind, source, sourceHash: record.sourceHash, provenance, category, salience, pending: !hasExtraction(record) }
   }))
 }))
-const showCommand = Command.make("show", { document: Argument.String("document"), generation: selected, json }, input => Effect.gen(function*() {
+const showCommand = Command.make("show", { document: Argument.String("document"), generation: selected, at: Flag.Int("at").pipe(Flag.optional), json }, input => Effect.gen(function*() {
   const [record] = yield* Graph.generationRecords(yield* generationOf(input.generation), { kinds: [], sources: [], documents: [input.document] })
   if (!record) return yield* Effect.fail(new Error(`No document ${input.document}`))
+  if (Option.isSome(input.at)) {
+    const { id, title, url, content } = record.source
+    const at = input.at.value
+    if (at < 0 || at >= content.length) return yield* Effect.fail(new Error("Offset outside source"))
+    const start = Math.max(0, at - 800), end = Math.min(content.length, at + 1600)
+    return yield* print({ id, title, url, start, end, content: content.slice(start, end) })
+  }
   yield* (input.json ? print(record) : Console.log(`${record.source.title}\n\n${record.source.content}`))
 }))
-const entitiesCommand = Command.make("entities", { generation: selected, match: Flag.String("match").pipe(Flag.optional), json }, input => Effect.gen(function*() {
-  yield* print(yield* Graph.entities(yield* generationOf(input.generation), Option.getOrUndefined(input.match)))
+const entitiesCommand = Command.make("entities", { generation: selected, match: Flag.String("match").pipe(Flag.optional),
+  doc: Flag.String("doc").pipe(Flag.optional), type: Flag.String("type").pipe(Flag.optional), json }, input => Effect.gen(function*() {
+  yield* print(yield* Graph.entities(yield* generationOf(input.generation), Option.getOrUndefined(input.match), Option.getOrUndefined(input.doc), Option.getOrUndefined(input.type)))
 }))
-const walkCommand = Command.make("walk", { name: Argument.String("name"), generation: selected, json }, input => Effect.gen(function*() {
+const walkCommand = Command.make("walk", { name: Argument.String("name"), generation: selected, json,
+  to: Flag.String("to").pipe(Flag.optional), hops: Flag.Int("hops").pipe(Flag.optional), relation: Flag.String("relation").pipe(Flag.optional),
+}, input => Effect.gen(function*() {
   const generation = yield* generationOf(input.generation)
-  const matches = yield* Graph.entities(generation, input.name)
-  if (!matches.length) return yield* Effect.fail(new Error(`No entity named ${input.name}`))
-  yield* print({ entities: matches, claims: yield* Graph.claims(generation, matches.map(entity => entity.entityId)) })
-})).pipe(Command.withDescription("Supported incoming and outgoing claims, with direction and source evidence"))
+  const to = Option.getOrUndefined(input.to)
+  yield* print(yield* Graph.walk(generation, input.name, Option.getOrUndefined(input.hops) ?? (to ? 4 : 1), to, Option.getOrUndefined(input.relation)))
+})).pipe(Command.withDescription("Follow supported relationships by name or ID, or trace a shortest path with --to"))
 const excerpt = (passage: string, query: string) => {
   const text = passage.replace(/\s+/g, " ").trim()
   if (text.length <= 500) return text
@@ -124,7 +134,7 @@ const searchCommand = Command.make("search", {
   query: Argument.String("query").pipe(Argument.variadic()), generation: selected, top: Flag.Int("top").pipe(Flag.withDefault(10)),
   entity: Flag.String("entity").pipe(Flag.optional), json,
   ...filters,
-  mode: Flag.Literals("mode", ["hybrid", "text", "vector", "graph"]).pipe(Flag.withDefault("hybrid")),
+  mode: Flag.Literals("mode", ["hybrid", "text", "vector", "claims", "graph"]).pipe(Flag.withDefault("hybrid")),
 }, input => Effect.gen(function*() {
   if (input.top <= 0) return yield* Effect.fail(new Error("--top must be positive"))
   const generation = Option.isSome(input.generation) ? input.generation.value : yield* Graph.currentGeneration()
@@ -135,7 +145,8 @@ const searchCommand = Command.make("search", {
   if (input.json) return yield* print({ hits })
   if (!hits.length) return yield* Console.log("Nothing found.")
   for (const hit of hits) {
-    yield* Console.log(`\n${hit.title} [${hit.documentId}]  Score ${hit.score.toFixed(3)}`)
+    const at = hit.start === undefined ? "" : `  --at ${hit.start}`
+    yield* Console.log(`\n${hit.title} [${hit.documentId}]${at}  Score ${hit.score.toFixed(3)}`)
     if (hit.entities.length) yield* Console.log(`   About ${hit.entities.slice(0, 8).join(" · ")}`)
     if (hit.passage) yield* Console.log(`   ${excerpt(hit.passage, query)}`)
   }

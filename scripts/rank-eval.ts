@@ -96,7 +96,7 @@ const program = Effect.gen(function*() {
   const hits = Num.sumAll(queries.map((row) => row.ranked.length))
   yield* Console.log(`\n${label}: nDCG@${K} ${mean(queries.map((row) => row.ndcg)).toFixed(3)} · recall@${K} ${mean(queries.map((row) => row.recall)).toFixed(3)} · MRR ${mean(queries.map((row) => row.rr)).toFixed(3)}`
     + `${baseline ? ` (baseline ${baseline.label}: nDCG ${mean(baseline.queries.map((row) => row.ndcg)).toFixed(3)})` : ""}`)
-  yield* Console.log("retrieval: source and title BM25; entity filters resolve aliases")
+  yield* Console.log(`retrieval: exo search ${extra.join(" ") || "(hybrid)"}`)
   yield* Console.log(`work: ${queries.length} queries scored (${golds.length - scored.length} with no relevant document skipped), ${hits} documents returned · errors ${errors} · median ${median(queries.map((row) => row.ms))} ms/query (CLI start included)`)
 })
 

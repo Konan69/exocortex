@@ -1,11 +1,12 @@
 import { BatchCondition, BindingProjection, g, NodeRef, Predicate, PropertyProjection, PropertyValue, readBatch, sub, type WriteBatch, writeBatch } from "@helix-db/helix-db"
 import { randomUUID } from "node:crypto"
-import { Array as Arr, Console, Effect, Schema } from "effect"
-import { mkdir, rename, writeFile } from "node:fs/promises"
+import { Database } from "bun:sqlite"
+import { Array as Arr, Console, Effect, Fiber, Schema } from "effect"
+import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { Settings } from "./config.ts"
 import { Helix, type HelixError } from "./helix.ts"
-import { EMBED_BATCH, LOCAL_EMBEDDING, Models } from "./ai.ts"
+import { EMBED_BATCH, RETRIEVAL, Models } from "./ai.ts"
 import { checked, io, judgeCandidates, readJSON, saveJSON } from "./extraction.ts"
 import { canonicalJSON, comparability, digest, entityKey, Evidence, ExtractedEntity, ExtractionRecord, GenerationRecord, hasExtraction, lookupName, mapExtraction, Ontology, Retirement, Source, validateOntology, validateRecord, Verdict } from "./knowledge.ts"
 
@@ -86,8 +87,15 @@ export const generationRecords = Effect.fn("generationRecords")(function*(genera
   const helix = yield* Helix
   const scope = Predicate.eq("scope", `${tenant()}:${generation}`)
   const sources = g().nWithLabelWhere("KnowledgeSource", filters ? Predicate.and([scope, ...sourcePredicates(filters)]) : scope)
-  const data = yield* helix.read("generation_sources", readBatch().varAs("rows", sources.project(props("documentId", "title", "payload"))).returning(["rows"]), Rows(StoredSource))
-  return yield* Effect.forEach(data.rows ?? [], row => checked(() => Schema.decodeUnknownSync(GenerationRecord)(JSON.parse(row.payload))))
+  const decode = Schema.decodeUnknownSync(GenerationRecord)
+  const records: GenerationRecord[] = []
+  const ids = yield* helix.read("source_keys", readBatch().varAs("rows", sources.project(props("key"))).returning(["rows"]), Rows(Schema.Struct({ key: Schema.String })))
+  for (const page of Arr.chunksOf(ids.rows ?? [], 64)) {
+    const selected = g().nWithLabelWhere("KnowledgeSource", Predicate.isIn("key", page.map(row => row.key)))
+    const data = yield* helix.read("generation_sources", readBatch().varAs("rows", selected.project(props("documentId", "title", "payload"))).returning(["rows"]), Rows(StoredSource))
+    for (const row of data.rows ?? []) records.push(yield* checked(() => decode(JSON.parse(row.payload))))
+  }
+  return records
 })
 
 export function project(records: ReadonlyArray<ExtractionRecord>, ontology: Ontology, verdicts: ReadonlyArray<ResolutionVerdict> = []) {
@@ -482,6 +490,10 @@ export const activate = Effect.fn("activate")(function*(id: string, expectedHead
   const retired = yield* checked(() => retiredIds(generation.retired ?? [], candidateIds))
   const missing = (required.rows ?? []).filter(({ documentId }) => !candidateIds.has(documentId) && !retired.has(documentId))
   if (missing.length) return yield* Effect.fail(new Error(`Activation would omit ${missing.length} existing documents, including ${missing[0]?.documentId}`))
+  const settingsRoot = (yield* Settings).root
+  if (expectedHead && process.env.EXO_CF_ACCOUNT_ID && (yield* io(() => Bun.file(indexFile(settingsRoot, expectedHead)).exists()))) {
+    yield* indexPassages(generation)
+  }
   let batch = writeBatch().varAs("head", keyed("KnowledgeHead", tenant()))
   if (expectedHead === null) batch = batch.varAsIf("moved", BatchCondition.varEmpty("head"),
     g().addN("KnowledgeHead", { key: tenant(), tenant_id: tenant(), generation: id }).count())
@@ -512,65 +524,178 @@ export const revise = Effect.fn("revise")(function*(generationId: string, ontolo
 })
 
 const EntityView = Schema.Struct({ entityId: Schema.String, name: Schema.String, type: Schema.String, aliases: Schema.Array(Schema.String), documents: Schema.Array(Schema.String) })
-export const entities = Effect.fn("entities")(function*(generation: string, name?: string) {
+export const entities = Effect.fn("entities")(function*(generation: string, name?: string, documentId?: string, type?: string) {
   const helix = yield* Helix
   const scope = `${tenant()}:${generation}`
-  let traversal = g().nWithLabel("KnowledgeEntity").where(Predicate.eq("scope", scope))
-  if (name) {
+  let traversal = documentId
+    ? keyed("KnowledgeSource", `${scope}:${documentId}`).in("OCCURS_IN").hasLabel("KnowledgeEntity").where(Predicate.eq("scope", scope))
+    : g().nWithLabel("KnowledgeEntity").where(Predicate.eq("scope", scope))
+  if (name && /^[a-f0-9]{64}$/.test(name)) {
+    traversal = documentId ? traversal.where(Predicate.eq("key", `${scope}:${name}`)) : keyed("KnowledgeEntity", `${scope}:${name}`)
+  } else if (name) {
     const aliases = yield* helix.read("resolve_alias", readBatch().varAs("rows", g().nWithLabelWhere("KnowledgeAlias", Predicate.eq("name", lookupName(name))).where(Predicate.eq("scope", scope)).project(props("entityId"))).returning(["rows"]), Rows(Schema.Struct({ entityId: Schema.String })))
     if (!aliases.rows?.length) return []
-    traversal = g().nWithLabelWhere("KnowledgeEntity", Predicate.isIn("key", aliases.rows.map(alias => `${scope}:${alias.entityId}`)))
+    const keys = Predicate.isIn("key", aliases.rows.map(alias => `${scope}:${alias.entityId}`))
+    traversal = documentId ? traversal.where(keys) : g().nWithLabelWhere("KnowledgeEntity", keys)
   }
+  if (type) traversal = traversal.where(Predicate.eq("type", type))
   const result = yield* helix.read("entities", readBatch().varAs("rows", traversal.project(props("entityId", "name", "type", "aliases", "documents"))).returning(["rows"]), Rows(EntityView))
   return result.rows ?? []
 })
 
-export const claims = Effect.fn("claims")(function*(generation: string, entityIds: ReadonlyArray<string> = []) {
+const Claim = Schema.Struct({
+  id: Schema.String, documentId: Schema.String, subject: Schema.String, object: Schema.NullOr(Schema.String), value: Schema.NullOr(Schema.String), relation: Schema.String,
+  statement: Schema.String, evidence: Schema.String, qualifiers: Schema.String,
+})
+export const claims = Effect.fn("claims")(function*(generation: string, entityIds: ReadonlyArray<string> = [], relation?: string) {
   const helix = yield* Helix
   const scope = `${tenant()}:${generation}`
-  const traversal = entityIds.length
+  let traversal = entityIds.length
     ? g().nWithLabelWhere("KnowledgeEntity", Predicate.isIn("key", entityIds.map(id => `${scope}:${id}`)))
       .union([sub().in("SUBJECT"), sub().in("OBJECT")]).dedup().hasLabel("KnowledgeClaim").where(Predicate.eq("scope", scope))
     : g().nWithLabelWhere("KnowledgeClaim", Predicate.eq("scope", scope))
-  const result = yield* helix.read("claims", readBatch().varAs("rows", traversal.project(props("id", "documentId", "subject", "object", "value", "relation", "statement", "evidence", "qualifiers"))).returning(["rows"]), Rows(Schema.Struct({
-    id: Schema.String, documentId: Schema.String, subject: Schema.String, object: Schema.NullOr(Schema.String), value: Schema.NullOr(Schema.String), relation: Schema.String,
-    statement: Schema.String, evidence: Schema.String, qualifiers: Schema.String,
-  })))
+  if (relation) traversal = traversal.where(Predicate.eq("relation", relation))
+  const result = yield* helix.read("claims", readBatch().varAs("rows", traversal.project(props(...Object.keys(Claim.fields)))).returning(["rows"]), Rows(Claim))
   return result.rows ?? []
 })
 
-// Row order comes from the immutable generation, never the store's traversal order.
-export const localIndex = Effect.fn("localIndex")(function*(generation: Generation) {
-  const dir = join((yield* Settings).root, ".exo", digest(tenant()))
-  const path = join(dir, `${generation.id}-${LOCAL_EMBEDDING.model}.f32`)
-  const rows = generation.mappingVerdicts.filter(v => v.verdict === "supported")
-  const file = Bun.file(path)
-  const ready = rows.length > 0 && rows.length === generation.claims && file.size === rows.length * LOCAL_EMBEDDING.dimensions * 4
-  return { dir, path, file, rows, ready }
+export const walk = Effect.fn("walk")(function*(generation: string, name: string, hops: number, to?: string, relation?: string) {
+  if (hops < 1) return yield* Effect.fail(new Error("--hops must be positive"))
+  const roots = yield* entities(generation, name)
+  if (!roots.length) return yield* Effect.fail(new Error(`No entity named ${name}`))
+  const targets = new Set((to ? yield* entities(generation, to) : []).map(e => e.entityId))
+  if (to && !targets.size) return yield* Effect.fail(new Error(`No entity named ${to}`))
+  const seen = new Set(roots.map(e => e.entityId))
+  const found = new Map<string, typeof Claim.Type>()
+  const via = new Map<string, { parent: string; edge: string }>()
+  let frontier = [...seen]
+  let end = frontier.find(id => targets.has(id))
+  for (let depth = 0; depth < hops && frontier.length && !end; depth++) {
+    const next: string[] = []
+    const edges = yield* claims(generation, frontier, relation)
+    for (const edge of edges) {
+      found.set(edge.id, edge)
+      if (!edge.object) continue
+      for (const [parent, id] of [[edge.subject, edge.object], [edge.object, edge.subject]] as const) {
+        if (!seen.has(id)) {
+          seen.add(id)
+          via.set(id, { parent, edge: edge.id })
+          next.push(id)
+        }
+      }
+    }
+    frontier = next
+    end = next.find(id => targets.has(id))
+  }
+  const path: string[] = []
+  if (end) {
+    path.push(end)
+    while (via.has(path[0]!)) path.unshift(via.get(path[0]!)!.parent)
+  }
+  const edges = to ? path.slice(1).map(id => found.get(via.get(id)!.edge)!) : [...found.values()]
+  const ids = to ? path : [...seen]
+  const helix = yield* Helix
+  const nodes = g().nWithLabelWhere("KnowledgeEntity", Predicate.isIn("key", ids.map(id => `${tenant()}:${generation}:${id}`)))
+  const labels = ids.length ? (yield* helix.read("walk_entities", readBatch().varAs("rows", nodes.project(props("entityId","name","type"))).returning(["rows"]),
+    Rows(Schema.Struct({ entityId: Schema.String, name: Schema.String, type: Schema.String })))).rows ?? [] : []
+  return { entities: roots, nodes: labels, path: to ? path : undefined, claims: edges.map(c => ({ ...c, evidence: Schema.decodeUnknownSync(ClaimEvidence)(c.evidence), qualifiers: JSON.parse(c.qualifiers) })) }
 })
 
-export const embedLocal = Effect.fn("embedLocal")(function*(generation: Generation) {
-  const { dir, path, rows } = yield* localIndex(generation)
-  const stored = new Map((yield* claims(generation.id)).map(c => [c.id, c.statement]))
-  if (!rows.length || stored.size !== generation.claims || rows.length !== stored.size || rows.some(r => !stored.has(r.claimId))) {
-    return yield* Effect.fail(new Error("Stored claims do not match this generation"))
-  }
+// Search passages have source offsets, never entity identities or inferred relations.
+const passageScope = () => `${tenant()}:${RETRIEVAL.model}`
+const indexDir = (root: string) => join(root, ".exo", digest(tenant()))
+const indexFile = (root: string, id: string) => join(indexDir(root), `${id}-qwen.json`)
+const PassageIndex = Schema.Struct({
+  model: Schema.String, documents: Schema.Record(Schema.String, Schema.String),
+  passages: Schema.Int, claims: Schema.Int,
+})
+export const passageIndex = Effect.fn("passageIndex")(function*(generation: Generation) {
+  const root = (yield* Settings).root
+  const path = indexFile(root, generation.id)
+  if (!(yield* io(() => Bun.file(path).exists()))) return
+  if (!(yield* io(() => Bun.file(join(indexDir(root), "qwen.sqlite")).exists()))) return
+  const index = yield* readJSON(path, PassageIndex)
+  if (index.model === RETRIEVAL.model && Object.keys(index.documents).length === generation.documents) return index
+})
+
+const Segment = Schema.Struct({ documentId: Schema.String, index: Schema.Int, content: Schema.String })
+export const indexPassages = Effect.fn("indexPassages")(function*(generation: Generation) {
+  const settings = yield* Settings
+  const helix = yield* Helix
+  const models = yield* Models
+  const scope = `${tenant()}:${generation.id}`
+  const indexed = yield* passageIndex(generation)
+  const dir = indexDir(settings.root)
   const notes = join(dir, "retrieval-context.json")
   const context = (yield* io(() => Bun.file(notes).exists())) ? yield* readJSON(notes, Schema.Record(Schema.String, Schema.String)) : {}
-  const models = yield* Models
-  const vectors = yield* models.embedLocal(rows.map(({ claimId }) => [stored.get(claimId), context[claimId]].join(" ")))
-  const data = new Float32Array(rows.length * LOCAL_EMBEDDING.dimensions)
-  if (vectors.length !== rows.length || vectors.some(v => v.length !== LOCAL_EMBEDDING.dimensions || !v.every(Number.isFinite) || !v.some(x => x !== 0))) {
-    return yield* Effect.fail(new Error("Incomplete local embeddings"))
+  const docs = (yield* helix.read("passage_sources", readBatch().varAs("rows", g().nWithLabelWhere("KnowledgeSource", Predicate.eq("scope", scope))
+    .project(props("documentId", "title", "sourceHash"))).returning(["rows"]), Rows(Schema.Struct({ documentId: Schema.String, title: Schema.String, sourceHash: Schema.String })))).rows ?? []
+  const byDoc = Map.groupBy(yield* claims(generation.id), c => c.documentId)
+  const documents: Record<string, string> = {}
+  const rows: { documentKey: string; start: number; end: number; input: string; claimId?: string }[] = []
+  for (const batch of Arr.chunksOf(docs, 64)) {
+    const texts = g().nWithLabelWhere("KnowledgeText", Predicate.and([Predicate.eq("scope", scope), Predicate.isIn("documentId", batch.map(d => d.documentId))]))
+    const parts = yield* helix.read("passage_text", readBatch().varAs("rows", texts.project(props("documentId", "index", "content"))).returning(["rows"]), Rows(Segment))
+    const segments = Map.groupBy(parts.rows ?? [], s => s.documentId)
+    for (const { documentId, sourceHash, title } of batch) {
+      const text = (segments.get(documentId) ?? []).sort((a,b) => a.index - b.index).map(s => s.content).join("")
+      if (digest(text) !== sourceHash) return yield* Effect.fail(new Error(`Incomplete source: ${documentId}`))
+      const supported = (byDoc.get(documentId) ?? []).sort((a,b) => a.id.localeCompare(b.id))
+      const documentKey = digest(canonicalJSON([passageScope(), documentId, sourceHash, title, supported.map(c => [c.id, context[c.id] ?? ""])]))
+      documents[documentId] = documentKey
+      for (let start = 0; start < text.length;) {
+        let end = Math.min(text.length, start + 1300)
+        if (end < text.length) {
+          const line = text.lastIndexOf("\n", end)
+          const word = text.lastIndexOf(" ", end)
+          if (line > start + 975) end = line
+          else if (word > start + 975) end = word
+          else if ((text.codePointAt(end - 1) ?? 0) > 0xffff) end--
+        }
+        const quote = text.slice(start, end)
+        rows.push({ documentKey, start, end, input: title.slice(0, 160) + "\n" + quote })
+        if (end === text.length) break
+        start = end - 150
+        const word = text.indexOf(" ", start)
+        if (word >= start && word < end - 90) start = word + 1
+        else if ((text.codePointAt(start - 1) ?? 0) > 0xffff) start--
+      }
+      for (const claim of supported) {
+        const [e] = Schema.decodeUnknownSync(ClaimEvidence)(claim.evidence)
+        if (!e || text.slice(e.start, e.end) !== e.quote) return yield* Effect.fail(new Error(`Invalid claim evidence: ${claim.id}`))
+        rows.push({ documentKey, start: e.start, end: e.end, claimId: claim.id, input: [claim.statement, context[claim.id]].filter(Boolean).join(" ") })
+      }
+    }
   }
-  vectors.forEach((vector, i) => data.set(vector, i * vector.length))
-  yield* io(async () => {
-    await mkdir(dir, { recursive: true })
-    const tmp = path + "." + randomUUID()
-    await writeFile(tmp, data, { mode: 0o600 })
-    await rename(tmp, path)
-  })
-  return { generation: generation.id, model: LOCAL_EMBEDDING.model, embedded: rows.length }
+  if (Object.keys(documents).length !== generation.documents || rows.filter(r => r.claimId).length !== generation.claims) {
+    return yield* Effect.fail(new Error("Retrieval coverage differs from the graph"))
+  }
+  if (indexed && canonicalJSON(indexed.documents) === canonicalJSON(documents)) return { embedded: 0 }
+  yield* io(() => mkdir(dir, { recursive: true, mode: 0o700 }))
+  using db = new Database(join(dir, "qwen.sqlite"), { create: true })
+  db.run("CREATE TABLE IF NOT EXISTS vectors (revision TEXT PRIMARY KEY, spans TEXT NOT NULL, data BLOB NOT NULL)")
+  const exists = db.query("SELECT 1 FROM vectors WHERE revision = ?")
+  const insert = db.query("INSERT INTO vectors VALUES (?, ?, ?)")
+  let embedded = 0
+  for (const [key, chunks] of Map.groupBy(rows, row => row.documentKey)) {
+    if (exists.get(key)) continue
+    const data = new Float32Array(chunks.length * RETRIEVAL.dimensions)
+    let offset = 0
+    for (const page of Arr.chunksOf(chunks, 16)) {
+      const vectors = yield* models.retrieve(page.map(r => r.input), "documents")
+      for (const vector of vectors) {
+        data.set(vector, offset)
+        offset += vector.length
+      }
+    }
+    if (offset !== data.length) return yield* Effect.fail(new Error("Incomplete document vectors"))
+    const spans = chunks.map(({ start, end, claimId }) => ({ start, end, claimId }))
+    insert.run(key, JSON.stringify(spans), new Uint8Array(data.buffer))
+    embedded += chunks.length
+  }
+  const receipt = { model: RETRIEVAL.model, documents, passages: rows.length - generation.claims, claims: generation.claims }
+  yield* saveJSON(indexFile(settings.root, generation.id), receipt)
+  return { ...receipt, documents: docs.length, embedded }
 })
 
 const Hit = Schema.Struct({ documentId: Schema.String, title: Schema.String, kind: Schema.String, source: Schema.String })
@@ -578,22 +703,26 @@ const hitFields = props("documentId", "title", "kind", "source")
 const boundHitFields = hitFields.map(field => BindingProjection.current(field.source, field.source))
 const TextHit = Schema.Struct({ ...Hit.fields, passage: Schema.String })
 const ClaimEvidence = Schema.fromJsonString(Schema.Array(Evidence))
-type SearchMatch = typeof Hit.Type & { passage?: string }
-type SearchFilters = SourceFilters & { mode?: "hybrid" | "text" | "vector" | "graph" }
+type SearchMatch = typeof Hit.Type & { passage?: string; start?: number; end?: number; claimId?: string; similarity?: number }
+type SearchFilters = SourceFilters & { mode?: "hybrid" | "text" | "vector" | "graph" | "claims" }
 
 // Candidates per channel, as main's search: fusion must not depend on how many hits are printed.
 const poolFor = (top: number) => Math.max(60, top * 3)
 
 const rankSources = (channels: readonly (readonly SearchMatch[])[], top: number) => {
   const pool = poolFor(top)
-  const ranked = new Map<string, typeof Hit.Type & { score: number; passage: string | null; entities: string[] }>()
+  const ranked = new Map<string, Omit<SearchMatch, "passage"> & { score: number; passage: string | null; entities: string[] }>()
   for (const channel of channels) {
     const seen = new Set<string>()
     for (const hit of channel) {
       if (seen.has(hit.documentId)) continue
       const previous = ranked.get(hit.documentId)
-      ranked.set(hit.documentId, { ...hit, score: (previous?.score ?? 0) + 1 / (61 + seen.size),
-        passage: previous?.passage ?? hit.passage ?? null, entities: [] })
+      // Retain cosine strength in hybrid results. Standalone semantic searches return raw cosine.
+      const rank = 1 / (61 + seen.size)
+      const contribution = hit.similarity === undefined ? rank : channels.length === 1 ? hit.similarity
+        : 1.5 * rank + Math.max(0, hit.similarity) ** 3 / 10
+      ranked.set(hit.documentId, { ...previous, ...hit, score: (previous?.score ?? 0) + contribution,
+        passage: hit.passage ?? previous?.passage ?? null, entities: [] })
       seen.add(hit.documentId)
       if (seen.size === pool) break
     }
@@ -645,7 +774,7 @@ const searchLegacy = Effect.fn("searchLegacy")(function*(query: string, top: num
     const related = yield* mentionedBy(query)
     channels.push(related.filter(hit => !allowed || allowed.includes(hit.documentId)).slice(0, pool))
   }
-  if (mode === "vector") return yield* Effect.fail(new Error("Vector search needs an active knowledge generation with claim embeddings. Use text or graph search on the existing corpus."))
+  if (mode === "vector" || mode === "claims") return yield* Effect.fail(new Error("Semantic search needs an active knowledge generation."))
   return rankSources(channels, top)
 })
 
@@ -679,7 +808,9 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
   ])
   const sources = g().nWithLabelWhere("KnowledgeSource", sourceFilter)
   const channels: (readonly SearchMatch[])[] = []
-  const titleMatches = new Set<string>()
+  const semantic = mode === "hybrid" || mode === "vector" || mode === "claims"
+  const index = semantic ? yield* passageIndex(metadata) : undefined
+  const encoding = index ? yield* Effect.forkChild(Effect.result(models.retrieve([query], "queries"))) : undefined
   if (mode === "hybrid" || mode === "text") {
     const content = g().nWithLabelWhere("KnowledgeText", sourceFilter).textSearch("KnowledgeText", "content", query, poolFor(top) * 4, scope)
     const result = yield* helix.read("search_text", readBatch()
@@ -688,7 +819,6 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
       ]))
       .varAs("title", sources.textSearch("KnowledgeSource", "title", query, poolFor(top), scope).project(hitFields))
       .returning(["content", "title"]), Schema.Struct({ content: Schema.NullOr(Schema.Array(TextHit)), title: Schema.NullOr(Schema.Array(Hit)) }))
-    for (const hit of result.title ?? []) titleMatches.add(hit.documentId)
     channels.push(result.content ?? [], result.title ?? [])
   }
   if (mode === "hybrid" || mode === "graph") {
@@ -712,8 +842,38 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
       })))
     }
   }
-  if (mode === "hybrid" || mode === "vector") {
-    if (metadata.embeddingModel && models.embeddingsAvailable && metadata.claims > 0) {
+  if (semantic) {
+    const request = encoding ? yield* Fiber.join(encoding) : undefined
+    if (request?._tag === "Failure") {
+      if (mode !== "hybrid") return yield* Effect.fail(request.failure)
+      yield* Console.error("Workers AI unavailable. Showing text and graph results only.")
+    } else if (index && request) {
+      const docs = yield* helix.read("eligible_sources", readBatch().varAs("rows", sources.project(hitFields)).returning(["rows"]), Rows(Hit))
+      const eligible = new Map(docs.rows?.map(d => [d.documentId, d]))
+      if (!eligible.size) return []
+      const vector = request.success[0]!
+      const settings = yield* Settings
+      using db = new Database(join(indexDir(settings.root), "qwen.sqlite"), { readonly: true })
+      const lookup = db.query<{ data: Uint8Array; spans: string }, [string]>("SELECT data, spans FROM vectors WHERE revision = ?")
+      const ranked = []
+      for (const doc of eligible.values()) {
+        const row = lookup.get(index.documents[doc.documentId]!)
+        if (!row) return yield* Effect.fail(new Error("Missing document vectors"))
+        const spans = JSON.parse(row.spans) as { start: number; end: number; claimId?: string }[]
+        if (row.data.byteLength !== spans.length * vector.length * 4) return yield* Effect.fail(new Error("Invalid passage index"))
+        const values = new Float32Array(row.data.buffer, row.data.byteOffset, row.data.byteLength / 4)
+        let similarity = -Infinity, best = -1
+        for (let j = 0; j < spans.length; j++) {
+          if (mode !== "hybrid" && Boolean(spans[j]!.claimId) !== (mode === "claims")) continue
+          const offset = j * vector.length
+          let dot = 0
+          for (let i = 0; i < vector.length; i++) dot += vector[i]! * values[offset + i]!
+          if (dot > similarity) { similarity = dot; best = j }
+        }
+        if (best >= 0) ranked.push({ ...doc, similarity, ...spans[best]! })
+      }
+      channels.push(ranked.sort((a, b) => b.similarity - a.similarity))
+    } else if (metadata.embeddingModel && models.embeddingsAvailable && metadata.claims > 0) {
       const settings = yield* Settings
       if (metadata.embeddingModel !== settings.embeddingModel) return yield* Effect.fail(new Error("Generation uses a different embedding model; rebuild its retrieval vectors before querying"))
       const vectors = yield* models.embed([query])
@@ -732,43 +892,12 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
           break
         }
       }
-    } else {
-      const index = yield* localIndex(metadata)
-      if (index.ready) {
-        const [vector] = yield* models.embedLocal([query])
-        if (!vector || vector.length !== LOCAL_EMBEDDING.dimensions) return yield* Effect.fail(new Error("Missing local query embedding"))
-        const data = new Float32Array(yield* io(() => index.file.arrayBuffer()))
-        const docs = yield* helix.read("local_vector_sources", readBatch().varAs("rows", sources.project(hitFields)).returning(["rows"]), Rows(Hit))
-        const eligible = new Map(docs.rows?.map(doc => [doc.documentId, doc]))
-        const best = new Map<string, { score: number; claimId: string }>()
-        index.rows.forEach(({ documentId, claimId }, i) => {
-          if (!eligible.has(documentId)) return
-          let score = 0
-          for (let j = 0; j < vector.length; j++) score += vector[j]! * data[i * vector.length + j]!
-          if (score > (best.get(documentId)?.score ?? 0)) best.set(documentId, { score, claimId })
-        })
-        // Weak semantic matches displaced exact names in the ranking evaluation.
-        const limit = mode === "hybrid" && channels.some(channel => channel.length >= 10) ? 3 : poolFor(top)
-        const ranked = [...best.values()].sort((a, b) => b.score - a.score).slice(0, limit)
-        if (ranked.length) {
-          const matches = g().nWithLabelWhere("KnowledgeClaim", Predicate.isIn("key", ranked.map(r => `${scope}:${r.claimId}`)))
-          const result = yield* helix.read("local_vector_evidence", readBatch().varAs("rows", matches.project(props("id", "documentId", "evidence"))).returning(["rows"]),
-            Rows(Schema.Struct({ id: Schema.String, documentId: Schema.String, evidence: ClaimEvidence })))
-          const hits = new Map(result.rows?.map(r => [r.id, { ...eligible.get(r.documentId)!, passage: r.evidence[0]?.quote }]))
-          // Preserve the first result when both the body and title searches agree.
-          const first = channels[0]?.[0]
-          if (first && first.documentId === channels[1]?.[0]?.documentId) channels.push([first])
-          channels.push(ranked.map(r => hits.get(r.claimId)!))
-        }
-      } else if (mode === "vector") return yield* Effect.fail(new Error("No usable vectors for this generation. Run exo embed or configure its OpenAI embeddings."))
-      else yield* Console.error("Vector channel unavailable; using text and graph retrieval.")
-    }
+    } else if (mode === "vector" || mode === "claims") return yield* Effect.fail(new Error("No vectors for this generation. Run exo embed."))
+    else yield* Console.error("Vector channel unavailable; using text and graph retrieval.")
   }
   const hits = rankSources(channels, top)
   if (!hits.length) return hits
   const matchedSources = g().nWithLabelWhere("KnowledgeSource", Predicate.isIn("key", hits.map(hit => `${scope}:${hit.documentId}`)))
-  const openingKeys = hits.filter(hit => hit.passage === null && titleMatches.has(hit.documentId))
-    .map(hit => `${scope}:${hit.documentId}:0`)
   const result = yield* helix.read("search_hit_details", readBatch()
     .varAs("entities", matchedSources.bind("document").in("OCCURS_IN").hasLabel("KnowledgeEntity").projectBindings([
       BindingProjection.binding("document", "documentId", "documentId"),
@@ -777,16 +906,16 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
       BindingProjection.current("aliases", "aliases"),
     ]))
     .varAs("claims", matchedSources.in("EVIDENCE").hasLabel("KnowledgeClaim").project(props("documentId", "subject", "object")))
-    .varAs("openings", g().nWithLabelWhere("KnowledgeText", Predicate.isIn("key", openingKeys)).project(props("documentId", "content")))
-    .returning(["entities", "claims", "openings"]), Schema.Struct({
+    .varAs("segments", matchedSources.in("TEXT_OF").hasLabel("KnowledgeText").project(props("documentId", "index", "content")))
+    .returning(["entities", "claims", "segments"]), Schema.Struct({
     entities: Schema.NullOr(Schema.Array(Schema.Struct({
       documentId: Schema.String, entityId: Schema.String, name: Schema.String, aliases: Schema.Array(Schema.String),
     }))),
     claims: Schema.NullOr(Schema.Array(Schema.Struct({ documentId: Schema.String, subject: Schema.String, object: Schema.NullOr(Schema.String) }))),
-    openings: Schema.NullOr(Schema.Array(Schema.Struct({ documentId: Schema.String, content: Schema.String }))),
+    segments: Schema.NullOr(Schema.Array(Segment)),
   }))
   const entitiesByDocument = Map.groupBy(result.entities ?? [], row => row.documentId)
-  const openings = new Map((result.openings ?? []).map(row => [row.documentId, row.content]))
+  const segments = Map.groupBy(result.segments ?? [], row => row.documentId)
   const claimsByDocument = Map.groupBy(result.claims ?? [], row => row.documentId)
   const phrase = (text: string) => lookupName(text).match(/[\p{L}\p{N}]+/gu)?.join(" ") ?? ""
   const queryPhrase = phrase(query)
@@ -804,8 +933,16 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
       }),
       claims: counts.get(entityId) ?? 0,
     })).sort((a, b) => Number(b.matches) - Number(a.matches) || b.claims - a.claims || a.name.localeCompare(b.name))
+    const source = (segments.get(hit.documentId) ?? []).sort((a, b) => a.index - b.index).map(s => s.content).join("")
+    const section = hit.passage ?? source
+    const lower = section.toLowerCase()
+    const exact = lower.indexOf(query.toLowerCase())
+    const term = queryPhrase.split(" ").sort((a, b) => b.length - a.length).find(word => lower.includes(word))
+    const match = exact >= 0 ? exact : lower.indexOf(term ?? "")
+    const start = hit.start ?? Math.max(0, source.indexOf(section) + Math.max(0, match - 250))
+    const end = hit.end ?? Math.min(source.length, start + 1300)
     return {
-      ...hit, passage: hit.passage ?? openings.get(hit.documentId) ?? null,
+      ...hit, start, end, passage: source.slice(start, end),
       entities: [...new Set(ranked.map(row => row.name))],
     }
   })

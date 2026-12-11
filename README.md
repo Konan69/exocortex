@@ -22,7 +22,9 @@ Source files contain id, title, and content. They can also carry kind, source, u
 
 Ontology types have name, description, match and identityNamespaces. Relation definitions have name, description, match, from and to. Match lists contain exact extracted kinds or predicates. The reserved endpoint type value denotes a literal value. Unmatched or ambiguous observations remain retained and unmapped. Identity namespaces apply only to explicitly evidenced identifiers; without one, entities remain source-local rather than merging on a name. Alias lookup preserves punctuation and non-Latin characters.
 
-`exo embed` builds a local Potion index of supported claims for the current generation. Run it again after changing generations. `exo stats` reports local coverage. Optional search phrases in `.exo/<tenant SHA-256>/retrieval-context.json` map claim IDs to text used only for indexing. Search returns the original evidence. A generation with OpenAI vectors and a configured key uses its OpenAI index first.
+`exo embed` indexes source passages and verified claims with Qwen3-Embedding-0.6B. Set `EXO_CF_ACCOUNT_ID` and use your personal Wrangler login. Cloudflare Workers AI receives the query or new document text. The index stays under `.exo/`. With this account configured, activation carries an indexed corpus forward, reusing unchanged document revisions. `exo stats` reports coverage. Optional phrases in `.exo/<tenant SHA-256>/retrieval-context.json` aid claim retrieval only.
+
+Use `search --mode text` for wording, `--mode vector` for similar source passages, `--mode claims` for supported statements and `--mode graph` for a named entity. Open the surrounding source with `show <document> --at <offset>`. Use `entities --doc <document> --type Person` to resolve identities and `ontology --summary` to see the available relationships. Follow them with `walk <name-or-id> --hops 2`, optionally restricting to `--relation <name>` or finding a shortest path with `--to <name-or-id>`. These graph and source reads work without a model.
 
 ## Revise and rebuild
 
@@ -50,7 +52,7 @@ Original text is retained verbatim with a SHA-256 digest. Quotes carry UTF-16 of
 
 Processing windows are sized from the selected provider model's advertised context and output limits, conservatively counting UTF-8 bytes of encoded text. They cover the entire source and are not graph nodes. There is no fixed passage length or entity count. Interrupted, truncated or invalid model output fails the document. Exact quote and full input coverage checks do not prove exhaustive model recall; context across a transport boundary can still affect extraction.
 
-Search combines source/title BM25, exact alias lookup and claim embeddings. Jev verifies observations and mapped relationships; GLM writes extractions and ontology drafts. Embeddings support retrieval without turning retrieval text into knowledge entities. The historical ranking gold set remains available to measure the new retrieval after the corpus is loaded.
+Hybrid search combines source and title BM25, exact alias lookup, and semantic matches. Jev verifies observations and mapped relationships. GLM writes extractions and ontology drafts. Searchable passages carry offsets into the original text and never create graph relationships.
 
 ## Commands and implementation
 

@@ -19,7 +19,7 @@ export class IncompleteGeneration extends Schema.TaggedError<IncompleteGeneratio
 /** OpenRouter takes ~10 decision requests a second from here before latency climbs; starts are spaced this far apart. */
 const DECISION_GAP = "100 millis"
 export const EMBED_BATCH = 64
-export const LOCAL_EMBEDDING = { model: "potion-base-8m", dimensions: 256 }
+export const RETRIEVAL = { model: "@cf/qwen/qwen3-embedding-0.6b", dimensions: 1024 }
 const retryTransient = { schedule: Schedule.exponential("600 millis"), times: 8, while: (error: AiError.AiError) => error.isRetryable }
 
 // Readers require no model key.
@@ -32,7 +32,7 @@ const requireKey = (name: string, method: string) =>
 
 export class Models extends Context.Service<Models, {
   readonly embeddingsAvailable: boolean
-  readonly embedLocal: (texts: string[]) => Effect.Effect<Float32Array[], Error>
+  readonly retrieve: (texts: string[], kind: "queries" | "documents") => Effect.Effect<number[][], Error>
   /** Answers every decision it can; a refused or invalid decision is an `Unanswered` outcome, not a failure. */
   readonly decide: <Input extends Schema.Top, Decisions extends Record<string, Decision.Any>>(
     definition: Decision.Definition<Input, Decisions>,
@@ -114,12 +114,38 @@ export class Models extends Context.Service<Models, {
       // A UTF-8 byte is a conservative upper bound for one byte-tokenizer token.
       return { inputBytes: model.context_length - output, outputTokens: output }
     }).pipe(Effect.mapError(error => new Error(String(error)))))
-    const embedLocal = (texts: string[]) => Effect.tryPromise(async () => {
-      const model: { embed: (input: string[]) => Promise<Float32Array[]> } = require("@yarflam/potion-base-8m")
-      return model.embed(texts)
-    }).pipe(Effect.tap(() => add({ embedded: texts.length })))
+    // Select the personal Wrangler login, independent of a caller's project or work environment.
+    const account = process.env.EXO_CF_ACCOUNT_ID
+    const credential = yield* Effect.cached(Effect.tryPromise(async () => {
+      if (!account) throw new Error("Set EXO_CF_ACCOUNT_ID for Workers AI")
+      const proc = Bun.spawn(["wrangler", "auth", "token", "--json"], {
+        cwd: process.env.HOME, env: { HOME: process.env.HOME, PATH: process.env.PATH }, stdout: "pipe", stderr: "ignore",
+      })
+      const body = await new Response(proc.stdout).text()
+      if (await proc.exited) throw new Error("Wrangler login unavailable")
+      const auth = JSON.parse(body)
+      if (auth.type !== "oauth" || !auth.token) throw new Error("Expected a Wrangler OAuth login")
+      return Redacted.make(String(auth.token))
+    }))
+    const retrieve = Effect.fn("workersAI")(function*(texts: string[], kind: "queries" | "documents") {
+      const token = yield* credential
+      const data = yield* Effect.tryPromise(async () => {
+        const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/${RETRIEVAL.model}`, {
+          method: "POST", redirect: "error", headers: { Authorization: "Bearer " + Redacted.value(token), "Content-Type": "application/json" },
+          body: JSON.stringify({ [kind]: texts }),
+        })
+        if (!response.ok) throw new Error(`Workers AI HTTP ${response.status}`)
+        const result = Schema.decodeUnknownSync(Schema.Struct({ result: Schema.Struct({ data: Schema.Array(Schema.Array(Schema.Finite)) }) }))(await response.json())
+        return result.result.data.map(v => [...v])
+      })
+      if (data.length !== texts.length || data.some(v => v.length !== RETRIEVAL.dimensions || !v.some(Boolean))) {
+        return yield* Effect.fail(new Error("Incomplete Workers AI embeddings"))
+      }
+      yield* add({ embedded: data.length })
+      return data
+    })
 
-    return Models.of({ decide, generate, embed, embedLocal, embeddingsAvailable, capacity, usage: Ref.get(usage) })
+    return Models.of({ decide, generate, embed, retrieve, embeddingsAvailable, capacity, usage: Ref.get(usage) })
   }))
 
   static readonly live = Layer.unwrap(Effect.gen(function*() {
