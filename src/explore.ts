@@ -134,7 +134,7 @@ function lexical(index: Index, query: string, scope: Set<string>, mode: string, 
   const documents = new Map<number, number>(),
     statements = new Map<number, number>()
   const locations = new Map<number, { start: number; idf: number }>()
-  const score = (rows: Uint32Array | number[], match: "term" | "adjacent" | "alias" = "term") => {
+  const score = (rows: Uint32Array | number[], match: "term" | "adjacent" | "alias" = "term", pairWeight = 1) => {
     const df = [0, 0, 0]
     const sources = new Set<number>()
     for (let p = 0; p < rows.length; p += 4) {
@@ -154,34 +154,33 @@ function lexical(index: Index, query: string, scope: Set<string>, mode: string, 
       if (field !== 2) sourceMatched = true
       const length = lengths[field]!
       const idf = Math.log((length.length + 1) / (df[field]! + 0.5))
-      const confidence = match === "adjacent" ? rarity : idf
+      const confidence = match === "adjacent" ? rarity * pairWeight : idf
       const weight = hybrid && field !== 2 && match !== "adjacent" ? rarity * idf : confidence
       const value = (weight * count * (k1 + 1)) / (count + k1 * (1 - b + (b * length[i]!) / means[field]!))
       if (field === 0 && confidence > (locations.get(i)?.idf ?? -Infinity)) locations.set(i, { start: rows[p + 3]!, idf: confidence })
       const scores = field === 2 ? statements : documents
       scores.set(i, (scores.get(i) ?? 0) + value)
     }
-    return sourceMatched
+    return { sourceMatched, absence: 1 - sources.size / index.docs.length }
   }
   const tokens = words(query)
-  const bounds = (word: string) => {
-    if (!withClaims) return index.term(word)
-    const stem = rootWord(word)
-    return index.term("#" + stem) ?? index.term(stem)
-  }
+  const bounds = (key: string) => (withClaims ? index.term("#" + key) : undefined) ?? index.term(key)
   const unresolved: string[] = []
-  const seen = new Set<number>()
+  const absence = new Map<string, number>()
   for (const word of new Set(tokens)) {
-    const row = bounds(word)
-    if (row && seen.has(row[0])) continue
-    if (row) seen.add(row[0])
-    if (!row || !score(data.subarray(...row))) unresolved.push(word)
+    const key = withClaims ? rootWord(word) : word
+    if (absence.has(key)) continue
+    const row = bounds(key)
+    const result = row && score(data.subarray(...row))
+    if (result) absence.set(key, result.absence)
+    if (!result?.sourceMatched) unresolved.push(word)
   }
   if (hybrid) {
     const initials = tokens.map(t => t[0]).join("").toUpperCase()
     if (tokens.length > 1 && matches.some(e => e.aliases.includes(initials))) {
-      const row = bounds(initials.toLowerCase())
-      if (row && !seen.has(row[0])) score(data.subarray(...row), "alias")
+      const acronym = rootWord(initials.toLowerCase())
+      const row = bounds(acronym)
+      if (row && !absence.has(acronym)) score(data.subarray(...row), "alias")
     }
     let ordinal = 0
     const ends = index.docs.flatMap(doc => [(ordinal += doc.titleLength), (ordinal += doc.length)])
@@ -211,7 +210,8 @@ function lexical(index: Index, query: string, scope: Set<string>, mode: string, 
         }
         i += 2
       }
-      score(rows, compound ? "term" : "adjacent")
+      const pairWeight = compound || matches.length ? 1 : absence.get(rootWord(a))! * absence.get(rootWord(b))!
+      score(rows, compound ? "term" : "adjacent", pairWeight)
     }
     for (let i = 1; i < tokens.length; i++) adjacent(tokens[i - 1]!, tokens[i]!)
     for (const token of unresolved) {
