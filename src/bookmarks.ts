@@ -85,6 +85,7 @@ export const readBookmarks = Effect.fn("readBookmarks")(function*(options: {
     }
     const onlyLink = ![post.text, quote?.text].join(" ").replace(/https?:\/\/\S+/g, "").trim() && !extra?.article_text
     const category = supplement?.category !== undefined ? supplement.category : onlyLink ? null : label?.category
+    const title = !removedQuote && supplement?.sections.length === sections.length ? supplement.title : undefined
     const articleText = extra?.article_text ?? ""
     const parts = [{ path: sourcePath, locator: `line ${index + 1}`, hash: digest(line) }]
     if (extra) parts.push({ path: dbPath, locator: `bookmarks:${post.id}`, hash: digest(canonicalJSON(extra)) })
@@ -104,7 +105,7 @@ export const readBookmarks = Effect.fn("readBookmarks")(function*(options: {
       source: {
         id, kind: "x_bookmark", source: "x", url: post.url.toWellFormed(), content,
         ...(sections.length ? { bookmarkContext: sections } : {}),
-        title: (removedQuote ? undefined : supplement?.title) ?? `@${post.authorHandle || "unknown"}: ${post.text.trim().replace(/\s+/g, " ").slice(0, 80)}`.toWellFormed(),
+        title: title ?? `@${post.authorHandle || "unknown"}: ${post.text.trim().replace(/\s+/g, " ").slice(0, 80)}`.toWellFormed(),
         ...(category == null ? {} : { category: category.toWellFormed() }),
         ...(label?.signal == null ? {} : { salience: Math.max(0, Math.min(1, label.signal / 3)) }),
         provenance: { kind: "assembled", parts },

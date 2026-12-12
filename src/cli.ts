@@ -124,7 +124,7 @@ const bookmarksCommand = Command.make("bookmarks", {
     }
     const updated = {
       ...old.source,
-      ...(input.replace || reviewed || source.bookmarkContext ? { title: source.title, url: source.url } : {}),
+      ...(input.replace || reviewed || source.bookmarkContext || old.source.bookmarkContext ? { title: source.title, url: source.url } : {}),
       ...(source.bookmarkContext ? { bookmarkContext: source.bookmarkContext } : {}),
       ...(source.category !== undefined && (reviewed || input.replace || old.source.category === undefined) ? { category: source.category } : {}),
       ...(source.salience !== undefined && (input.replace || old.source.salience === undefined) ? { salience: source.salience } : {}),
