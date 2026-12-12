@@ -30,6 +30,10 @@ const INDEXES: ReadonlyArray<readonly [string, IndexSpec]> = [
   ["knowledge_generation_fingerprint", IndexSpec.nodeEquality("KnowledgeGeneration", "fingerprint")],
   ["knowledge_alias_name", IndexSpec.nodeEquality("KnowledgeAlias", "name")],
   ["knowledge_claim_vector", IndexSpec.nodeVector("KnowledgeClaim", "embedding", 1536, VectorDistanceMetric.Cosine, "scope")],
+  ["passage_key", IndexSpec.nodeUniqueEquality("KnowledgePassage", "key")],
+  ["passage_document", IndexSpec.nodeEquality("KnowledgePassage", "documentKey")],
+  ["passage_vector", IndexSpec.nodeVector("KnowledgePassage", "embedding", 1024, VectorDistanceMetric.Cosine, "scope")],
+  ["passage_index_key", IndexSpec.nodeUniqueEquality("KnowledgePassageIndex", "key")],
   ["legacy_source_tenant", IndexSpec.nodeEquality("SourceDocument", "tenant_id")],
 ]
 

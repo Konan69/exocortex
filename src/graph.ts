@@ -1,6 +1,5 @@
 import { BatchCondition, BindingProjection, g, NodeRef, Predicate, PropertyProjection, PropertyValue, readBatch, sub, type WriteBatch, writeBatch } from "@helix-db/helix-db"
 import { randomUUID } from "node:crypto"
-import { Database } from "bun:sqlite"
 import { Array as Arr, Console, Effect, Fiber, Schema } from "effect"
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
@@ -66,6 +65,15 @@ export const Generation = Schema.Struct({
 export type Generation = typeof Generation.Type
 const Head = Schema.Struct({ generation: Schema.String })
 
+// Helix v0.0.16 blocks index builds on any node over 8 MiB, even for unrelated labels.
+const reviewPages = (batch: WriteBatch, generation: Generation) => {
+  for (const [index, page] of Arr.chunksOf(generation.mappingVerdicts, 2048).entries()) {
+    batch = batch.varAs(`page${index}`, g().addN("KnowledgeReviewPage", { index, payload: JSON.stringify(page) }))
+      .varAs(`link${index}`, g().n(NodeRef.var("generation")).addE("HAS_REVIEWS", NodeRef.var(`page${index}`)))
+  }
+  return batch.returning([])
+}
+
 export const currentGeneration = Effect.fn("currentGeneration")(function*() {
   const helix = yield* Helix
   const data = yield* helix.read("active_generation", readBatch().varAs("rows", keyed("KnowledgeHead", tenant()).project(props("generation"))).returning(["rows"]), Rows(Head))
@@ -77,9 +85,22 @@ export const activeGeneration = currentGeneration().pipe(Effect.flatMap(id => id
 
 export const loadGeneration = Effect.fn("loadGeneration")(function*(id: string) {
   const helix = yield* Helix
-  const data = yield* helix.read("generation", readBatch().varAs("rows", keyed("KnowledgeGeneration", `${tenant()}:${id}`).project(props("payload"))).returning(["rows"]), Rows(Payload))
+  const marker = keyed("KnowledgeGeneration", `${tenant()}:${id}`)
+  const data = yield* helix.read("generation", readBatch().varAs("rows", marker.project(props("payload")))
+    .varAs("pages", marker.out("HAS_REVIEWS").hasLabel("KnowledgeReviewPage").project(props("index", "payload")))
+    .returning(["rows", "pages"]), Schema.Struct({
+      rows: Schema.NullOr(Schema.Array(Payload)),
+      pages: Schema.NullOr(Schema.Array(Schema.Struct({ index: Schema.Int, payload: Schema.String }))),
+    }))
   if (!data.rows?.[0]) return yield* Effect.fail(new Error(`Unknown or unfinished generation ${id}`))
-  return yield* checked(() => Schema.decodeUnknownSync(Generation)(JSON.parse(data.rows![0]!.payload)))
+  return yield* checked(() => {
+    const record = JSON.parse(data.rows![0]!.payload)
+    if (record.reviewCount !== undefined) {
+      record.mappingVerdicts = [...(data.pages ?? [])].sort((a, b) => a.index - b.index).flatMap(p => JSON.parse(p.payload))
+      if (record.mappingVerdicts.length !== record.reviewCount) throw new Error("Incomplete generation reviews")
+    }
+    return Schema.decodeUnknownSync(Generation)(record)
+  })
 })
 
 const StoredSource = Schema.Struct({ documentId: Schema.String, title: Schema.String, payload: Schema.String })
@@ -363,7 +384,7 @@ export const build = Effect.fn("build")(function*(records: ReadonlyArray<Generat
   yield* helix.ensureIndexes
   const existing = yield* helix.read("generation_exists", readBatch().varAs("rows", g().nWithLabelWhere("KnowledgeGeneration", Predicate.eq("fingerprint", fingerprint)).where(Predicate.eq("tenant_id", tenant())).limit(1).project(props("payload"))).returning(["rows"]), Rows(Payload))
   if (existing.rows?.[0]) {
-    const generation = yield* checked(() => Schema.decodeUnknownSync(Generation)(JSON.parse(existing.rows![0]!.payload)))
+    const generation = yield* loadGeneration(JSON.parse(existing.rows[0].payload).id)
     yield* Console.log(JSON.stringify({ generation: generation.id, documents: generation.documents, mapped: generation.documentsMapped, pending: generation.documentsPending,
       entities: generation.entities, claims: generation.claims, heldClaims: generation.unmappedClaims }))
     return generation
@@ -461,7 +482,10 @@ export const build = Effect.fn("build")(function*(records: ReadonlyArray<Generat
     unmappedEntities: projected.unmappedEntities, unmappedClaims: projected.unmappedClaims + projected.claims.length - acceptedClaims.length, mappingVerdicts,
     documentsMapped: extracted.length, documentsPending: records.length - extracted.length, retired,
     resolution: { ...projected.resolution, verdicts: resolutionVerdicts } }
-  yield* helix.write("finish_generation", writeBatch().varAs("generation", g().addN("KnowledgeGeneration", { key: scope, scope, fingerprint, tenant_id: tenant(), payload: JSON.stringify(generation) })).returning([]))
+  const payload = JSON.stringify({ ...generation, mappingVerdicts: undefined, reviewCount: mappingVerdicts.length })
+  yield* helix.write("finish_generation", reviewPages(writeBatch().varAs("generation", g().addN("KnowledgeGeneration", {
+    key: scope, scope, fingerprint, tenant_id: tenant(), payload,
+  })), generation))
   yield* Console.log(JSON.stringify({ generation: id, documents: generation.documents, mapped: generation.documentsMapped, pending: generation.documentsPending,
     entities: generation.entities, claims: generation.claims, heldClaims: generation.unmappedClaims }))
   return generation
@@ -490,8 +514,7 @@ export const activate = Effect.fn("activate")(function*(id: string, expectedHead
   const retired = yield* checked(() => retiredIds(generation.retired ?? [], candidateIds))
   const missing = (required.rows ?? []).filter(({ documentId }) => !candidateIds.has(documentId) && !retired.has(documentId))
   if (missing.length) return yield* Effect.fail(new Error(`Activation would omit ${missing.length} existing documents, including ${missing[0]?.documentId}`))
-  const settingsRoot = (yield* Settings).root
-  if (expectedHead && process.env.EXO_CF_ACCOUNT_ID && (yield* io(() => Bun.file(indexFile(settingsRoot, expectedHead)).exists()))) {
+  if (expectedHead && process.env.EXO_CF_ACCOUNT_ID && (yield* passageIndex(expectedHead))) {
     yield* indexPassages(generation)
   }
   let batch = writeBatch().varAs("head", keyed("KnowledgeHead", tenant()))
@@ -603,19 +626,16 @@ export const walk = Effect.fn("walk")(function*(generation: string, name: string
 
 // Search passages have source offsets, never entity identities or inferred relations.
 const passageScope = () => `${tenant()}:${RETRIEVAL.model}`
-const indexDir = (root: string) => join(root, ".exo", digest(tenant()))
-const indexFile = (root: string, id: string) => join(indexDir(root), `${id}-qwen.json`)
+const indexKey = (id: string) => `${passageScope()}:${id}`
 const PassageIndex = Schema.Struct({
   model: Schema.String, documents: Schema.Record(Schema.String, Schema.String),
   passages: Schema.Int, claims: Schema.Int,
 })
-export const passageIndex = Effect.fn("passageIndex")(function*(generation: Generation) {
-  const root = (yield* Settings).root
-  const path = indexFile(root, generation.id)
-  if (!(yield* io(() => Bun.file(path).exists()))) return
-  if (!(yield* io(() => Bun.file(join(indexDir(root), "qwen.sqlite")).exists()))) return
-  const index = yield* readJSON(path, PassageIndex)
-  if (index.model === RETRIEVAL.model && Object.keys(index.documents).length === generation.documents) return index
+export const passageIndex = Effect.fn("passageIndex")(function*(id: string) {
+  const helix = yield* Helix
+  const result = yield* helix.read("passage_index", readBatch().varAs("rows",
+    keyed("KnowledgePassageIndex", indexKey(id)).project(props("payload"))).returning(["rows"]), Rows(Payload))
+  if (result.rows?.length) return yield* checked(() => Schema.decodeUnknownSync(Schema.fromJsonString(PassageIndex))(result.rows![0]!.payload))
 })
 
 const Segment = Schema.Struct({ documentId: Schema.String, index: Schema.Int, content: Schema.String })
@@ -624,9 +644,8 @@ export const indexPassages = Effect.fn("indexPassages")(function*(generation: Ge
   const helix = yield* Helix
   const models = yield* Models
   const scope = `${tenant()}:${generation.id}`
-  const indexed = yield* passageIndex(generation)
-  const dir = indexDir(settings.root)
-  const notes = join(dir, "retrieval-context.json")
+  const indexed = yield* passageIndex(generation.id)
+  const notes = join(settings.root, ".exo", digest(tenant()), "retrieval-context.json")
   const context = (yield* io(() => Bun.file(notes).exists())) ? yield* readJSON(notes, Schema.Record(Schema.String, Schema.String)) : {}
   const docs = (yield* helix.read("passage_sources", readBatch().varAs("rows", g().nWithLabelWhere("KnowledgeSource", Predicate.eq("scope", scope))
     .project(props("documentId", "title", "sourceHash"))).returning(["rows"]), Rows(Schema.Struct({ documentId: Schema.String, title: Schema.String, sourceHash: Schema.String })))).rows ?? []
@@ -672,31 +691,35 @@ export const indexPassages = Effect.fn("indexPassages")(function*(generation: Ge
     return yield* Effect.fail(new Error("Retrieval coverage differs from the graph"))
   }
   if (indexed && canonicalJSON(indexed.documents) === canonicalJSON(documents)) return { embedded: 0 }
-  yield* io(() => mkdir(dir, { recursive: true, mode: 0o700 }))
-  using db = new Database(join(dir, "qwen.sqlite"), { create: true })
-  db.run("CREATE TABLE IF NOT EXISTS vectors (revision TEXT PRIMARY KEY, spans TEXT NOT NULL, data BLOB NOT NULL)")
-  const exists = db.query("SELECT 1 FROM vectors WHERE revision = ?")
-  const insert = db.query("INSERT INTO vectors VALUES (?, ?, ?)")
-  let embedded = 0
-  for (const [key, chunks] of Map.groupBy(rows, row => row.documentKey)) {
-    if (exists.get(key)) continue
-    const data = new Float32Array(chunks.length * RETRIEVAL.dimensions)
-    let offset = 0
-    for (const page of Arr.chunksOf(chunks, 16)) {
-      const vectors = yield* models.retrieve(page.map(r => r.input), "documents")
-      for (const vector of vectors) {
-        data.set(vector, offset)
-        offset += vector.length
+  yield* helix.ensureIndexes
+  const revisions = g().nWithLabelWhere("KnowledgePassage", Predicate.isIn("documentKey", Object.values(documents)))
+  const existing = yield* helix.read("passage_keys", readBatch().varAs("rows", revisions.project(props("key")))
+    .returning(["rows"]), Rows(Schema.Struct({ key: Schema.String })))
+  const stored = new Set(existing.rows?.map(r => r.key))
+  const missing = rows.map(row => ({ ...row, key: `${row.documentKey}:${row.claimId ?? row.start}` }))
+    .filter(row => !stored.has(row.key))
+  yield* Effect.forEach(Arr.chunksOf(missing, 64), page => Effect.gen(function*() {
+    let batch = writeBatch()
+    let position = 0
+    for (const inputs of Arr.chunksOf(page, 16)) {
+      const vectors = yield* models.retrieve(inputs.map(row => row.input), "documents")
+      for (const [i, { input, ...row }] of inputs.entries()) {
+        batch = batch.varAs(`p${position++}`, g().addN("KnowledgePassage", {
+          ...row, scope: passageScope(), embedding: PropertyValue.f32Array(vectors[i]!),
+        }))
       }
     }
-    if (offset !== data.length) return yield* Effect.fail(new Error("Incomplete document vectors"))
-    const spans = chunks.map(({ start, end, claimId }) => ({ start, end, claimId }))
-    insert.run(key, JSON.stringify(spans), new Uint8Array(data.buffer))
-    embedded += chunks.length
-  }
+    yield* helix.writeGenerationBatch("store_passages", batch.returning([]))
+  }), { concurrency: 2, discard: true })
+  const count = yield* helix.read("passage_coverage", readBatch().varAs("n", revisions.count()).returning(["n"]), Schema.Struct({ n: Schema.Int }))
+  if (count.n !== rows.length) return yield* Effect.fail(new Error("Incomplete passage index"))
+  const key = indexKey(generation.id)
   const receipt = { model: RETRIEVAL.model, documents, passages: rows.length - generation.claims, claims: generation.claims }
-  yield* saveJSON(indexFile(settings.root, generation.id), receipt)
-  return { ...receipt, documents: docs.length, embedded }
+  const payload = JSON.stringify(receipt)
+  yield* helix.write("publish_passages", writeBatch().varAs("old", keyed("KnowledgePassageIndex", key))
+    .varAsIf("update", BatchCondition.varNotEmpty("old"), g().n(NodeRef.var("old")).setProperty("payload", payload))
+    .varAsIf("create", BatchCondition.varEmpty("old"), g().addN("KnowledgePassageIndex", { key, payload })).returning([]))
+  return { ...receipt, documents: docs.length, embedded: missing.length }
 })
 
 const Hit = Schema.Struct({ documentId: Schema.String, title: Schema.String, kind: Schema.String, source: Schema.String })
@@ -792,7 +815,9 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
   const models = yield* Models
   const scope = `${tenant()}:${generation}`
   const mode = filters.mode ?? "hybrid"
-  const metadata = yield* loadGeneration(generation)
+  const semantic = mode === "hybrid" || mode === "vector" || mode === "claims"
+  const index = semantic ? yield* passageIndex(generation) : undefined
+  const metadata = index ? undefined : yield* loadGeneration(generation)
   const occurrences = (matches: ReadonlyArray<typeof EntityView.Type>) =>
     g().nWithLabelWhere("KnowledgeEntity", Predicate.isIn("key", matches.map(match => `${scope}:${match.entityId}`)))
       .out("OCCURS_IN").hasLabel("KnowledgeSource")
@@ -812,8 +837,6 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
   ])
   const sources = g().nWithLabelWhere("KnowledgeSource", sourceFilter)
   const channels: (readonly SearchMatch[])[] = []
-  const semantic = mode === "hybrid" || mode === "vector" || mode === "claims"
-  const index = semantic ? yield* passageIndex(metadata) : undefined
   const encoding = index ? yield* Effect.forkChild(Effect.result(models.retrieve([query], "queries"))) : undefined
   if (mode === "hybrid" || mode === "text") {
     const content = g().nWithLabelWhere("KnowledgeText", sourceFilter).textSearch("KnowledgeText", "content", query, poolFor(top) * 4, scope)
@@ -855,31 +878,32 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
       yield* Console.error("Workers AI unavailable. Showing text and graph results only.")
     } else if (index && request) {
       const docs = yield* helix.read("eligible_sources", readBatch().varAs("rows", sources.project(hitFields)).returning(["rows"]), Rows(Hit))
-      const eligible = new Map(docs.rows?.map(d => [d.documentId, d]))
+      const eligible = new Map(docs.rows?.map(d => [index.documents[d.documentId]!, d]))
       if (!eligible.size) return []
-      const vector = request.success[0]!
-      const settings = yield* Settings
-      using db = new Database(join(indexDir(settings.root), "qwen.sqlite"), { readonly: true })
-      const lookup = db.query<{ data: Uint8Array; spans: string }, [string]>("SELECT data, spans FROM vectors WHERE revision = ?")
-      const ranked = []
-      for (const doc of eligible.values()) {
-        const row = lookup.get(index.documents[doc.documentId]!)
-        if (!row) return yield* Effect.fail(new Error("Missing document vectors"))
-        const spans = JSON.parse(row.spans) as { start: number; end: number; claimId?: string }[]
-        if (row.data.byteLength !== spans.length * vector.length * 4) return yield* Effect.fail(new Error("Invalid passage index"))
-        const values = new Float32Array(row.data.buffer, row.data.byteOffset, row.data.byteLength / 4)
-        let similarity = -Infinity, best = -1
-        for (let j = 0; j < spans.length; j++) {
-          if (mode !== "hybrid" && Boolean(spans[j]!.claimId) !== (mode === "claims")) continue
-          const offset = j * vector.length
-          let dot = 0
-          for (let i = 0; i < vector.length; i++) dot += vector[i]! * values[offset + i]!
-          if (dot > similarity) { similarity = dot; best = j }
+      const vector = PropertyValue.f32Array(request.success[0]!)
+      let candidates = g().nWithLabelWhere("KnowledgePassage", Predicate.isIn("documentKey", [...eligible.keys()]))
+      if (mode === "claims") candidates = candidates.hasKey("claimId")
+      if (mode === "vector") candidates = candidates.where(Predicate.not(Predicate.hasKey("claimId")))
+      // Helix caps restricted vector searches at 800 rows, before grouping by document.
+      const size = Math.min(800, index.passages + index.claims)
+      const pool = Math.min(eligible.size, poolFor(top))
+      for (let k = Math.min(size, pool * 4); k; k = Math.min(size, k * 2)) {
+        const nearest = candidates.vectorSearchWith("KnowledgePassage", "embedding", vector, k, passageScope())
+        const result = yield* helix.read("search_passages", readBatch().varAs("rows", nearest.project([
+          ...props("documentKey", "start", "end", "claimId"), PropertyProjection.renamed("$distance", "distance"),
+        ])).returning(["rows"]), Rows(Schema.Struct({
+          documentKey: Schema.String, start: Schema.Int, end: Schema.Int,
+          claimId: Schema.optional(Schema.NullOr(Schema.String)), distance: Schema.Finite,
+        })))
+        const hits = result.rows ?? []
+        if (hits.length < k || k === size || new Set(hits.map(r => r.documentKey)).size >= pool) {
+          // Helix cosine distance is (1 - cosine similarity) / 2.
+          channels.push(hits.map(r => ({ ...eligible.get(r.documentKey)!, start: r.start, end: r.end,
+            claimId: r.claimId ?? undefined, similarity: 1 - 2 * r.distance })))
+          break
         }
-        if (best >= 0) ranked.push({ ...doc, similarity, ...spans[best]!, claimId: spans[best]!.claimId })
       }
-      channels.push(ranked.sort((a, b) => b.similarity - a.similarity))
-    } else if (metadata.embeddingModel && models.embeddingsAvailable && metadata.claims > 0) {
+    } else if (metadata?.embeddingModel && models.embeddingsAvailable && metadata.claims > 0) {
       const settings = yield* Settings
       if (metadata.embeddingModel !== settings.embeddingModel) return yield* Effect.fail(new Error("Generation uses a different embedding model; rebuild its retrieval vectors before querying"))
       const vectors = yield* models.embed([query])

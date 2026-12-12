@@ -82,7 +82,7 @@ const embedCommand = Command.make("embed", { generation: selected }, input => Ef
 const statsCommand = Command.make("stats", { generation: selected, json }, input => Effect.gen(function*() {
   const generation = yield* Graph.loadGeneration(yield* generationOf(input.generation))
   const { ontology, mappingVerdicts, ...counts } = generation
-  const index = yield* Graph.passageIndex(generation)
+  const index = yield* Graph.passageIndex(generation.id)
   yield* print({ ...counts, retrieval: index ? { ...index, documents: Object.keys(index.documents).length } : null,
     documentsMapped: counts.documentsMapped ?? counts.documents, documentsPending: counts.documentsPending ?? 0,
     retired: counts.retired ?? [], ontology: ontology.name, mappingHeld: mappingVerdicts.filter(verdict => verdict.verdict !== "supported").length })
