@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { projectRoot } from "./root.ts"
 import type { Generation } from "./graph.ts"
 import type { Evidence, GenerationRecord, Source } from "./knowledge.ts"
 
@@ -47,7 +48,7 @@ export const categoryKey = (category: string) =>
 const page = (key: string) => createHash("sha256").update(key).digest()[0]!
 
 export const indexRoot = (url: string, tenant: string) =>
-  join(url.startsWith("file:") ? fileURLToPath(url) : join(import.meta.dir, "../.exo", hash(url)), ".exo", hash(tenant))
+  join(url.startsWith("file:") ? fileURLToPath(url) : join(projectRoot, ".exo", hash(url)), ".exo", hash(tenant))
 const generationLink = (root: string, generation?: string) => join(root, generation ? hash(generation) : "active")
 
 export function published(root: string, generation?: string) {
@@ -270,6 +271,7 @@ export function openIndex(dir: string) {
     const i = /^[a-f0-9]{64}$/.test(name) ? ids(name) : undefined
     return i === undefined ? (aliases(canonical(name)) ?? []) : [i]
   }
-  return { dir, read, docs, node, fact, factDoc, factLength, factCount: facts.length / 4, claimId, term, record, resolve, postings: () => array("postings") }
+  let postings: Uint32Array | undefined
+  return { dir, read, docs, node, fact, factDoc, factLength, factCount: facts.length / 4, claimId, term, record, resolve, postings: () => postings ??= array("postings") }
 }
 export type Index = ReturnType<typeof openIndex>

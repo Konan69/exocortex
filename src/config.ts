@@ -1,4 +1,4 @@
-import { join } from "node:path"
+import { projectRoot } from "./root.ts"
 import { Config, Context, Effect, Layer } from "effect"
 
 export class Settings extends Context.Service<Settings, {
@@ -22,7 +22,7 @@ export class Settings extends Context.Service<Settings, {
       jevConcurrency: yield* Config.Int("EXO_JEV_CONCURRENCY").pipe(Config.withDefault(64)),
       writerModel: yield* Config.String("EXO_MODEL").pipe(Config.withDefault("z-ai/glm-5.3-flash")),
       writerConcurrency: yield* Config.Int("EXO_LLM_CONCURRENCY").pipe(Config.withDefault(32)),
-      root: join(import.meta.dir, ".."),
+      root: projectRoot,
     })
   }))
 }

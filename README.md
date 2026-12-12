@@ -24,6 +24,8 @@ Ontology types have name, description, match and identityNamespaces. Relation de
 
 Start with `exo search <words>`. It returns matching entities, accepted claims and original sources separately. Use `--json` to keep IDs, offsets and the generation. Use `--generation <id>` on subsequent calls to stay on that revision.
 
+For repeated reads, run `bun run build` from this checkout, then keep `./dist/exo stream` open. Rebuild after code changes or run `bun exo.ts stream` directly. Send one JSON array of command arguments per line, such as `["search","garden planner","--top","3"]`. Each line returns the usual JSON result or an `error` object. The process reuses the open index until the selected generation changes. Close stdin to exit.
+
 - `search --mode text` looks for wording across titles and complete sources, including pending documents.
 - `search --mode graph` looks up an exact name, alias or ID. A mention can exist without a supported relationship. Inspect same-name candidates with `entities --match <name>` and select the ID with the right type and source.
 - `search --mode claims` searches accepted statements. Use `claim <id>` for endpoints, qualifiers, exact quotations and surrounding context. Check whether the original supports the statement.

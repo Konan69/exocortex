@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util"
 import { context, describe, find, resolve, select, walk, cited, type Filters } from "./explore.ts"
-import { indexRoot, openIndex, published } from "./read-index.ts"
+import { indexRoot, openIndex, published, type Index } from "./read-index.ts"
 import type { Ontology } from "./knowledge.ts"
 import { retrieve } from "./ai/retrieval.ts"
 import { coverage, semantic } from "./semantic.ts"
@@ -23,7 +23,7 @@ const number = (value: string | undefined, fallback: number, minimum: number) =>
   return n
 }
 
-export async function query(command: keyof typeof queries, args: string[]) {
+export async function query(command: keyof typeof queries, args: string[], session?: { index?: Index }) {
   const many = { type: "string", multiple: true } as const
   const str = { type: "string" } as const
   const flag = { type: "boolean" } as const
@@ -52,6 +52,10 @@ export async function query(command: keyof typeof queries, args: string[]) {
     },
   })
   const usage = `exo ${queries[command]} [--generation id] [--json]`
+  if (session) {
+    if (v.help) return usage
+    v.json = true
+  }
   if (v.help) {
     console.log(usage)
     if (command === "search")
@@ -89,10 +93,11 @@ export async function query(command: keyof typeof queries, args: string[]) {
   const url = process.env.HELIX_URL
   const disk = url?.startsWith("file:") ? published(indexRoot(url, tenant), v.generation) : undefined
   const dir = disk ?? (await (await import("./cli.ts")).prepareRead(v.generation))
-  const index = openIndex(dir)
+  const index = session?.index?.dir === dir ? session.index : openIndex(dir)
+  if (session) session.index = index
   const stats = index.read<{ id: string; corpusHash: string }>("stats")
   if (v.generation !== undefined && v.generation !== stats.id) throw Error("Wrong generation")
-  const print = (value: unknown) => console.log(JSON.stringify(value, null, v.json ? undefined : 2))
+  const print = (value: unknown) => session ? value : console.log(JSON.stringify(value, null, v.json ? undefined : 2))
   if (command === "stats") return print({ ...stats, retrieval: coverage(dir) })
   if (command === "ontology") {
     const o = index.read<Ontology>("ontology")

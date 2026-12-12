@@ -6,6 +6,7 @@
     "exo": "exo.ts"
   },
   "scripts": {
+    "build": "bun build --compile --bytecode --format=esm exo.ts --outfile dist/exo",
     "exo": "bun exo.ts",
     "typecheck": "tsc --noEmit",
     "prove": "python3 scripts/prove.py"

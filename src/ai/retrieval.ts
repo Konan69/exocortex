@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { projectRoot } from "../root.ts"
 
 export const RETRIEVAL = { model: "@cf/qwen/qwen3-embedding-0.6b", dimensions: 1024 }
 
@@ -22,9 +23,9 @@ function currentToken(home: string) {
 
 async function wranglerToken(home: string) {
   let credential: unknown
-  const proc = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "wrangler.ts")], {
+  const proc = Bun.spawn([process.execPath, "--no-env-file", join(projectRoot, "src/ai/wrangler.ts")], {
     cwd: home,
-    env: { HOME: home, PATH: process.env.PATH, DO_NOT_TRACK: "1" },
+    env: { HOME: home, PATH: process.env.PATH, DO_NOT_TRACK: "1", BUN_BE_BUN: "1" },
     stdout: "ignore",
     stderr: "ignore",
     ipc(message) { credential = message },
