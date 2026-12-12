@@ -93,15 +93,22 @@ export function walk(index: Index, name: string, hops: number, to: string | unde
 
 export function context(content: string, at: number, through = at) {
   if (at < 0 || at >= content.length) throw Error("Offset outside source")
-  const before = content.slice(0, at)
-  const heading = before.match(/^#{1,6}[ \t]+.+$/gm)?.at(-1)
-  const starts = [...before.matchAll(/\r?\n\s*\r?\n/g)]
-  const prior = starts.at(-2)
-  const start = prior ? prior.index + prior[0].length : 0
-  const next = content.slice(through).matchAll(/\r?\n\s*\r?\n/g)
-  next.next()
-  const second = next.next().value
-  const end = second ? through + second.index : content.length
+  const heading = content.slice(0, at).match(/^#{1,6}[ \t]+.+$/gm)?.at(-1)
+  let start = 0, previous = 0, end = content.length
+  let enclosingEnd = false
+  for (const boundary of content.matchAll(/\r?\n\s*|(?<=[.!?。！？])[ \t]+(?=[\p{L}\p{N}“"'])/gu)) {
+    const position = boundary.index + boundary[0].length
+    if (position <= at) {
+      start = previous
+      previous = position
+    } else if (position >= through) {
+      if (enclosingEnd) {
+        end = position
+        break
+      }
+      enclosingEnd = true
+    }
+  }
   return { start, end, heading, content: content.slice(start, end) }
 }
 

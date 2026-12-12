@@ -557,7 +557,6 @@ export const readGeneration = Effect.fn("readGeneration")(function*(selected?:st
     if (corpusHashOf(records)!==generation.corpusHash) return yield* Effect.fail(new Error("Source revision mismatch"))
     directory=yield* materialize(generation,records,yield* entities(id),yield* claims(id))
   }
-  if (!selected && (yield* activeGeneration)===id) yield* checked(() => publish(root,directory!))
   return directory
 })
 

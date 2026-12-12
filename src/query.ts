@@ -60,12 +60,25 @@ export async function query(command: keyof typeof queries, args: string[]) {
       )
     return
   }
+  const scopeFlags = ["kind", "source", "doc", "category", "min-salience", "entity"]
+  const allowed = {
+    search: [...scopeFlags, "top", "mode", "relation"],
+    entities: [...scopeFlags, "match", "type"],
+    walk: [...scopeFlags, "type", "to", "hops", "relation"],
+    docs: scopeFlags,
+    show: ["at"],
+    claim: [],
+    ontology: ["summary"],
+    stats: [],
+  }
+  for (const flag of Object.keys(v)) {
+    if (!["json", "generation", "help", ...allowed[command]].includes(flag)) throw Error(`Unsupported flag --${flag} for ${command}`)
+  }
   const text = positionals.join(" ").trim()
   if (["walk", "claim", "show", "search"].includes(command) ? !text : text) throw Error(usage)
   const top = number(v.top, 10, 1)
   const mode = v.mode ?? "hybrid"
   if (!["hybrid", "text", "graph", "claims", "vector"].includes(mode)) throw Error(usage)
-  if (v.mode && command !== "search") throw Error(usage)
   if (v.relation && command === "search" && !["claims", "graph", "vector"].includes(mode))
     throw Error("Use --relation with --mode claims, graph or vector")
   const minSalience = v["min-salience"] === undefined ? undefined : Number(v["min-salience"])
