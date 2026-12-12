@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto"
+import { Schema } from "effect"
+import { Bookmark, canonicalJSON, digest } from "../src/knowledge.ts"
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -8,8 +9,8 @@ import { TwitterClient } from "@steipete/bird"
 const home = homedir()
 const read = path => readFileSync(path, "utf8")
 const lines = path => read(path).split("\n").filter(Boolean).map(line => JSON.parse(line))
-export const inputHash = post => createHash("sha256")
-  .update(JSON.stringify([post.id, post.text, post.quotedStatusId, post.quotedTweet?.text, post.quotedTweet?.media, post.media, post.links])).digest("hex")
+const decode = Schema.decodeUnknownSync(Bookmark)
+export const inputHash = post => digest(canonicalJSON(decode(post)))
 
 export function authorThread(id, posts) {
   const byId = new Map(posts.map(p => [p.id, p]))
@@ -32,13 +33,15 @@ export function authorThread(id, posts) {
 export async function assemble(post, thread, { imageText, expand, skipped }) {
   const sections = []
   const saved = thread.find(t => t.id === post.id)
-  const add = async (item, role) => {
-    if (skipped.has(item.id)) return
+  const add = async (item, role, quoteOf) => {
+    const postId = item.id ?? item.url.match(/\/status\/(\d+)/)?.[1]
+    if (!postId || skipped.has(postId)) return
+    const origin = { postId, quoteOf }
     const label = role + " by @" + item.authorHandle + (item.postedAt ? " · " + item.postedAt : "")
     const url = item.url
     const text = item.text ?? ""
     if (item.id !== post.id || item.article || text.length > post.text.length)
-      sections.push({ label, url, text })
+      sections.push({ ...origin, label, url, text })
     const media = item.mediaObjects?.length ? item.mediaObjects : (item.media ?? []).map(url => ({ type: "Media", url }))
     const links = new Set(item.links ?? [])
     for (const match of text.matchAll(/https?:\/\/t\.co\/[a-zA-Z0-9]+/g)) {
@@ -49,24 +52,33 @@ export async function assemble(post, thread, { imageText, expand, skipped }) {
       const status = link.split("/status/")[1]
       if (status && media.some(m => m.expandedUrl?.endsWith("/status/" + status))) continue
       if (!post.links?.includes(link) && !sections.some(s => s.url === link))
-        sections.push({ label: "Link from " + label, url: link, text: "" })
+        sections.push({ ...origin, label: "Link from " + label, url: link, text: "" })
     }
     for (const asset of media) {
       const video = asset.videoVariants?.[0]?.url
       const note = await imageText(asset)
       const kind = note.includes(" OCR:") ? asset.type + " (unverified OCR)" : asset.type
-      sections.push({ label: kind + " from " + label, url: video ?? asset.url,
+      sections.push({ ...origin, label: kind + " from " + label, url: video ?? asset.url,
         text: [video && "Preview: " + asset.url, asset.altText && "Alt text: " + asset.altText, note].filter(Boolean).join("\n") })
     }
     const quote = item.quotedTweet
-    if (quote && role !== "Quoted post") await add(quote, "Quoted post")
+    if (quote && role !== "Quoted post") await add(quote, "Quoted post", postId)
     else if (!quote && item.quotedStatusId && !skipped.has(item.quotedStatusId))
-      sections.push({ label: "Unavailable quoted post", url: "https://x.com/i/status/" + item.quotedStatusId, text: "" })
+      sections.push({ postId: item.quotedStatusId, quoteOf: postId, label: "Unavailable quoted post", url: "https://x.com/i/status/" + item.quotedStatusId, text: "" })
   }
   for (const item of thread.length ? thread : [post]) {
     if (item.id === post.id) {
-      await add({ ...post, ...saved, quotedTweet: saved?.quotedTweet ?? post.quotedTweet,
-        mediaObjects: saved?.mediaObjects?.length ? saved.mediaObjects : post.mediaObjects }, "Saved post")
+      const merge = (local, live) => {
+        const assets = new Map(local?.mediaObjects?.map(m => [m.url, m]))
+        for (const m of live?.mediaObjects ?? []) {
+          const savedAsset = assets.get(m.url)
+          assets.set(m.url, { ...savedAsset, ...m, altText: m.altText ?? savedAsset?.altText })
+        }
+        return { ...local, ...live, mediaObjects: [...assets.values()] }
+      }
+      const main = merge(post, saved)
+      if (main.quotedTweet) main.quotedTweet = merge(post.quotedTweet, saved?.quotedTweet)
+      await add(main, "Saved post")
     } else await add(item, item.authorId === saved?.authorId ? "Thread post" : "Parent post")
   }
   return { id: post.id, input: inputHash(post), sections }
@@ -93,10 +105,12 @@ async function expand(url) {
 
 function normalize(t) {
   const authorHandle = t.author.username
+  const assets = t._raw?.legacy?.extended_entities?.media ?? []
   return { ...t, authorHandle, url: "https://x.com/" + authorHandle + "/status/" + t.id,
     quotedTweet: t.quotedTweet && normalize(t.quotedTweet),
     postedAt: t.createdAt, quotedStatusId: t._raw?.legacy?.quoted_status_id_str,
-    mediaObjects: t.media?.map(m => ({ ...m, videoVariants: m.videoUrl ? [{ url: m.videoUrl }] : [] })) }
+    mediaObjects: t.media?.map(m => ({ ...m, altText: assets.find(a => a.media_url_https === m.url)?.ext_alt_text,
+      videoVariants: m.videoUrl ? [{ url: m.videoUrl }] : undefined })) }
 }
 
 if (import.meta.main) {
@@ -105,6 +119,21 @@ if (import.meta.main) {
   const deletions = join(home, "<tombstones.json>")
   const skipped = new Set(existsSync(deletions) ? JSON.parse(read(deletions)) : [])
   const prior = new Map((existsSync(file) ? lines(file) : []).filter(r => !skipped.has(r.id)).map(r => [r.id, r]))
+  let pruned = false
+  for (const row of prior.values()) {
+    const keep = row.sections.filter(s => !skipped.has(s.postId) && !skipped.has(s.quoteOf))
+    if (keep.length !== row.sections.length) {
+      row.sections = keep
+      delete row.title
+      pruned = true
+    }
+  }
+  const save = () => {
+    const tmp = file + "." + process.pid
+    writeFileSync(tmp, [...prior.values()].map(r => JSON.stringify(r)).join("\n") + "\n", { mode: 0o600 })
+    renameSync(tmp, file)
+  }
+  if (pruned) save()
   const fresh = lines(path).filter(post => !skipped.has(post.id) && prior.get(post.id)?.input !== inputHash(post))
   if (!fresh.length) process.exit(0)
   const credentials = read(join(home, "<x-cookies>")).split("\n")
@@ -131,8 +160,6 @@ if (import.meta.main) {
       if (quoted.success) saved.quotedTweet = normalize(quoted.tweet)
     }
     prior.set(post.id, await assemble(post, items, { imageText, expand, skipped }))
-    const tmp = file + "." + process.pid
-    writeFileSync(tmp, [...prior.values()].map(r => JSON.stringify(r)).join("\n") + "\n", { mode: 0o600 })
-    renameSync(tmp, file)
+    save()
   }
 }

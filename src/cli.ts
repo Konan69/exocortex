@@ -113,10 +113,10 @@ const bookmarksCommand = Command.make("bookmarks", {
   }
 
   let added = 0, replaced = 0, updatedMetadata = 0
-  for (const { source, enriched, hasArticleText, reviewed } of rows.values()) {
+  for (const { source, enriched, hasArticleText, reviewed, removedQuote } of rows.values()) {
     const old = combined.get(source.id)
     const canReplace = input.replace && enriched && (hasArticleText || !old?.source.content.includes(ARTICLE_TEXT_SECTION))
-    if (!old || (canReplace && old.source.content !== source.content)) {
+    if (!old || ((canReplace || removedQuote) && old.source.content !== source.content)) {
       combined.set(source.id, pendingRecord(source))
       if (old) replaced++
       else added++
@@ -130,6 +130,7 @@ const bookmarksCommand = Command.make("bookmarks", {
       ...(source.salience !== undefined && (input.replace || old.source.salience === undefined) ? { salience: source.salience } : {}),
     }
     if (reviewed && source.category === undefined) delete updated.category
+    if (!source.bookmarkContext) delete updated.bookmarkContext
     if (canonicalJSON(updated) === canonicalJSON(old.source)) continue
     combined.set(source.id, { ...old, source: updated })
     updatedMetadata++

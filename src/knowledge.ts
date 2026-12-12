@@ -9,7 +9,25 @@ export function canonicalJSON(value: unknown): string {
 }
 export const lookupName = (name: string) => name.normalize("NFC").trim().toLocaleLowerCase()
 
-export const BookmarkSection = Schema.Struct({ label: Schema.String, url: Schema.String, text: Schema.String })
+export const BookmarkPost = Schema.Struct({
+  id: Schema.optional(Schema.String),
+  url: Schema.String,
+  text: Schema.String,
+  authorHandle: Schema.optional(Schema.String),
+  authorName: Schema.optional(Schema.String),
+  links: Schema.optional(Schema.Array(Schema.String)),
+  media: Schema.optional(Schema.Array(Schema.String)),
+  mediaObjects: Schema.optional(Schema.Array(Schema.Struct({
+    url: Schema.String, type: Schema.String, altText: Schema.optional(Schema.String),
+    videoVariants: Schema.optional(Schema.Array(Schema.Struct({ url: Schema.String }))),
+  }))),
+})
+export const Bookmark = Schema.Struct({
+  ...BookmarkPost.fields, id: Schema.String, quotedStatusId: Schema.optional(Schema.String), quotedTweet: Schema.optional(BookmarkPost),
+})
+export const BookmarkSection = Schema.Struct({
+  postId: Schema.String, quoteOf: Schema.optional(Schema.String), label: Schema.String, url: Schema.String, text: Schema.String,
+})
 
 export const Source = Schema.Struct({
   bookmarkContext: Schema.optional(Schema.Array(BookmarkSection)),
