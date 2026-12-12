@@ -1,6 +1,7 @@
-// Helix: the store, the indexes, and the only door to them. Every query is a v3 SDK batch posted to /v2/query,
-// decoded through the caller's schema here, so nothing inside kb handles raw Helix JSON.
-import { g, IndexSpec, parseJson, readBatch, type ReadBatch, VectorDistanceMetric, type WriteBatch, writeBatch } from "@helix-db/helix-db"
+// The same SDK batches and response schemas serve both the embedded engine and HTTP.
+import { basename, dirname } from "node:path"
+import { fileURLToPath } from "node:url"
+import { Client, g, IndexSpec, parseJson, readBatch, type ReadBatch, VectorDistanceMetric, type WriteBatch, writeBatch } from "@helix-db/helix-db"
 import { Context, Effect, Layer, Schedule, Schema, Semaphore } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -68,6 +69,25 @@ export class Helix extends Context.Service<Helix, {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     const writer = yield* Semaphore.make(1)
 
+    const disk = settings.helixUrl.startsWith("file:") ? fileURLToPath(settings.helixUrl) : undefined
+    // A writer fences other writers. Search and graph walks open only a reader.
+    let reader: Promise<Client> | undefined
+    let writable: Promise<Client> | undefined
+    yield* Effect.addFinalizer(() => Effect.promise(async () => {
+      await reader?.then(client => client.close(), () => undefined)
+      await writable?.then(client => client.close(), () => undefined)
+    }))
+    const local = (path: string, query: string, batch: ReadBatch | WriteBatch, write: boolean) =>
+      Effect.tryPromise({
+        try: async () => {
+          const source = { kind: "disk", root: dirname(path), database: basename(path) } as const
+          if (write) writable ??= Client.embedded(source)
+          const client = await (writable ?? (reader ??= Client.embeddedReader(source)))
+          return new TextDecoder().decode(await client.query(batch.toQueryRequest({ queryName: query })).sendBytes())
+        },
+        catch: cause => new HelixError({ query, message: String(cause) }),
+      })
+
     const reachable = http.get(settings.helixUrl).pipe(
       Effect.timeout("1 second"),
       Effect.as(true),
@@ -111,10 +131,10 @@ export class Helix extends Context.Service<Helix, {
       )
 
     const send = (query: string, batch: WriteBatch, durable: boolean) =>
-      post(query, batch.toQueryJson({ queryName: query }), { "x-helix-await-durable": String(durable) })
+      disk ? local(disk, query, batch, true) : post(query, batch.toQueryJson({ queryName: query }), { "x-helix-await-durable": String(durable) })
 
     const read = <S extends Schema.Top>(query: string, batch: ReadBatch, schema: S) =>
-      post(query, batch.toQueryJson({ queryName: query }), {}).pipe(Effect.flatMap(decode(query, schema)))
+      (disk ? local(disk, query, batch, false) : post(query, batch.toQueryJson({ queryName: query }), {})).pipe(Effect.flatMap(decode(query, schema)))
     const write = (query: string, batch: WriteBatch, options?: { readonly durable?: boolean }) =>
       writer.withPermits(1)(Effect.asVoid(send(query, batch, options?.durable ?? true)))
     const writeGenerationBatch = (query: string, batch: WriteBatch) => Effect.asVoid(send(query, batch, true))

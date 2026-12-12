@@ -830,10 +830,11 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
     allowed = (result.rows ?? []).map(row => row.documentId)
     if (!allowed.length) return []
   }
+  const constraints = sourcePredicates(filters)
   const sourceFilter = Predicate.and([
     Predicate.eq("scope", scope),
     ...(allowed ? [Predicate.isIn("documentId", allowed)] : []),
-    ...sourcePredicates(filters),
+    ...constraints,
   ])
   const sources = g().nWithLabelWhere("KnowledgeSource", sourceFilter)
   const channels: (readonly SearchMatch[])[] = []
@@ -877,16 +878,18 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
       if (mode !== "hybrid") return yield* Effect.fail(request.failure)
       yield* Console.error("Workers AI unavailable. Showing text and graph results only.")
     } else if (index && request) {
-      const docs = yield* helix.read("eligible_sources", readBatch().varAs("rows", sources.project(hitFields)).returning(["rows"]), Rows(Hit))
-      const eligible = new Map(docs.rows?.map(d => [index.documents[d.documentId]!, d]))
-      if (!eligible.size) return []
+      const filtered = allowed || constraints.length
+        ? yield* helix.read("eligible_sources", readBatch().varAs("rows", sources.project(hitFields)).returning(["rows"]), Rows(Hit))
+        : undefined
+      const eligible = filtered ? (filtered.rows ?? []).map(d => index.documents[d.documentId]!) : Object.values(index.documents)
+      if (!eligible.length) return []
       const vector = PropertyValue.f32Array(request.success[0]!)
-      let candidates = g().nWithLabelWhere("KnowledgePassage", Predicate.isIn("documentKey", [...eligible.keys()]))
+      let candidates = g().nWithLabelWhere("KnowledgePassage", Predicate.isIn("documentKey", eligible))
       if (mode === "claims") candidates = candidates.hasKey("claimId")
       if (mode === "vector") candidates = candidates.where(Predicate.not(Predicate.hasKey("claimId")))
       // Helix caps restricted vector searches at 800 rows, before grouping by document.
       const size = Math.min(800, index.passages + index.claims)
-      const pool = Math.min(eligible.size, poolFor(top))
+      const pool = Math.min(eligible.length, poolFor(top))
       for (let k = Math.min(size, pool * 4); k; k = Math.min(size, k * 2)) {
         const nearest = candidates.vectorSearchWith("KnowledgePassage", "embedding", vector, k, passageScope())
         const result = yield* helix.read("search_passages", readBatch().varAs("rows", nearest.project([
@@ -896,9 +899,16 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
           claimId: Schema.optional(Schema.NullOr(Schema.String)), distance: Schema.Finite,
         })))
         const hits = result.rows ?? []
-        if (hits.length < k || k === size || new Set(hits.map(r => r.documentKey)).size >= pool) {
+        const matched = new Set(hits.map(r => r.documentKey))
+        if (hits.length < k || k === size || matched.size >= pool) {
+          if (!matched.size) break
+          const docs = filtered ?? (yield* helix.read("passage_sources", readBatch().varAs("rows",
+            g().nWithLabelWhere("KnowledgeSource", Predicate.isIn("key", Object.entries(index.documents)
+              .filter(([, revision]) => matched.has(revision)).map(([id]) => `${scope}:${id}`))).project(hitFields))
+            .returning(["rows"]), Rows(Hit)))
+          const byRevision = new Map(docs.rows?.map(d => [index.documents[d.documentId]!, d]))
           // Helix cosine distance is (1 - cosine similarity) / 2.
-          channels.push(hits.map(r => ({ ...eligible.get(r.documentKey)!, start: r.start, end: r.end,
+          channels.push(hits.map(r => ({ ...byRevision.get(r.documentKey)!, start: r.start, end: r.end,
             claimId: r.claimId ?? undefined, similarity: 1 - 2 * r.distance })))
           break
         }

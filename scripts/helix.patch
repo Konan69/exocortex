@@ -1,0 +1,83 @@
+diff --git a/crates/db/Cargo.toml b/crates/db/Cargo.toml
+index 33fde483..b6b72309 100644
+--- a/crates/db/Cargo.toml
++++ b/crates/db/Cargo.toml
+@@ -93,2 +93,4 @@ async-index-benchmark = ["dep:http-body", "dep:slatedb-common"]
+ force-vector-scalar-kernel = []
++# Single-host Exo builds stream large filtered searches from disk.
++sequential-vector-scan = []
+
+diff --git a/crates/db/src/search/vector/hnsw/restricted.rs b/crates/db/src/search/vector/hnsw/restricted.rs
+index 2ecda897..12106f1d 100644
+--- a/crates/db/src/search/vector/hnsw/restricted.rs
++++ b/crates/db/src/search/vector/hnsw/restricted.rs
+@@ -850,2 +850,34 @@ impl<D: Distance> VectorIndex<D> {
+             }
++            // On disk, broad traversals can read the vector lane sequentially.
++            // Keep only the best k allowed rows, ordered by distance then ID.
++            RestrictedExecutionPlan::FilteredGraph { candidates, k, .. }
++                if cfg!(feature = "sequential-vector-scan") =>
++            {
++                stats.strategy = Some(RestrictedSearchStrategy::Exact);
++                let mut top = BinaryHeap::with_capacity(k.get() + 1);
++                VectorRows::new(read, self.row_keyspace())
++                    .visit_vectors(|node_id, row| {
++                        stats.vector_payload_requests += 1;
++                        stats.vector_bytes += row.len();
++                        if candidates.contains(node_id) {
++                            let item = decode_item_borrowed::<D>(row, dimension)?;
++                            stats.distance_computations += 1;
++                            top.push(Candidate::try_new(
++                                node_id,
++                                D::distance(&query_item, &item),
++                            )?);
++                            if top.len() > k.get() {
++                                top.pop();
++                            }
++                        }
++                        Ok(())
++                    })
++                    .await?;
++                let results = top
++                    .into_sorted_vec()
++                    .into_iter()
++                    .map(|c| SearchResult::new(c.node_id, c.distance()))
++                    .collect();
++                Ok((results, stats))
++            }
+             RestrictedExecutionPlan::FilteredGraph {
+diff --git a/crates/db/src/search/vector/storage/mod.rs b/crates/db/src/search/vector/storage/mod.rs
+index 69b91de8..26aba83b 100644
+--- a/crates/db/src/search/vector/storage/mod.rs
++++ b/crates/db/src/search/vector/storage/mod.rs
+@@ -2194,2 +2194,30 @@ where
+
++    /// Visit this physical index's canonical vectors in storage order, without
++    /// admitting a full scan into the block cache or exposing physical keys.
++    pub(crate) async fn visit_vectors(
++        &self,
++        mut visit: impl FnMut(NodeId, &[u8]) -> Result<(), HelixDbError>,
++    ) -> Result<(), HelixDbError> {
++        let index = self.keyspace.index_id();
++        let prefix = self
++            .keyspace
++            .key(VectorKey::VectorPrefix(VectorItemPrefixKey::new(index)));
++        let options = crate::config::IndexLifecycleScanTuning::default().scan_options();
++        let mut rows = self
++            .read
++            .scan_prefix_with_options(prefix, .., &options)
++            .await?;
++        while let Some(row) = rows.next().await? {
++            let logical = self.keyspace.strip_physical_key(&row.key)?;
++            let key = VectorItemKey::parse_from_slice(logical)?;
++            if key.index_id() != index {
++                return Err(HelixDbError::InvariantViolation(
++                    "canonical vector scan escaped its physical index".to_string(),
++                ));
++            }
++            visit(key.node_id(), &row.value)?;
++        }
++        Ok(())
++    }
++
+     /// Reads one canonical vector payload through its opaque bound token.

@@ -4,7 +4,7 @@ Exo extracts observations from original documents, then maps those retained obse
 
 ## Run
 
-Requires Bun, the installed dependencies, Helix, and EXO_TENANT. Extraction and verification require OPENROUTER_API_KEY. Set HELIX_URL to use an existing server. Configuration lives in .env; source text and extraction artifacts are private and gitignored.
+Requires Bun, the installed dependencies, Helix, and EXO_TENANT. Extraction and verification require OPENROUTER_API_KEY. Set HELIX_URL to use an existing server. For embedded Linux x64 builds, run `scripts/build-helix.sh` with Rust 1.99.1, set `HELIXDB_EMBEDDED_NODE_PACKAGE` to the printed path and `HELIX_URL=file:///absolute/path/to/db` to an existing database. Use one writer at a time. Configuration lives in .env; source text and extraction artifacts are private and gitignored.
 
 ```sh
 bun exo.ts extract /path/to/source-json
