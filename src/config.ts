@@ -7,8 +7,6 @@ export class Settings extends Context.Service<Settings, {
   readonly helixExternal: boolean
   readonly jevModel: string
   readonly jevConcurrency: number
-  readonly embeddingModel: string
-  readonly dimensions: number
   readonly writerModel: string
   /** model requests in flight */
   readonly writerConcurrency: number
@@ -22,8 +20,6 @@ export class Settings extends Context.Service<Settings, {
       helixExternal: helixUrl._tag === "Some",
       jevModel: "typesafe/jev-1.13",
       jevConcurrency: yield* Config.Int("EXO_JEV_CONCURRENCY").pipe(Config.withDefault(64)),
-      embeddingModel: "text-embedding-3-small",
-      dimensions: 1536,
       writerModel: yield* Config.String("EXO_MODEL").pipe(Config.withDefault("z-ai/glm-5.3-flash")),
       writerConcurrency: yield* Config.Int("EXO_LLM_CONCURRENCY").pipe(Config.withDefault(32)),
       root: join(import.meta.dir, ".."),

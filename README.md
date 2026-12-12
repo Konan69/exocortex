@@ -22,9 +22,15 @@ Source files contain id, title, and content. They can also carry kind, source, u
 
 Ontology types have name, description, match and identityNamespaces. Relation definitions have name, description, match, from and to. Match lists contain exact extracted kinds or predicates. The reserved endpoint type value denotes a literal value. Unmatched or ambiguous observations remain retained and unmapped. Identity namespaces apply only to explicitly evidenced identifiers; without one, entities remain source-local rather than merging on a name. Alias lookup preserves punctuation and non-Latin characters.
 
-`exo embed` indexes source passages and verified claims with Qwen3-Embedding-0.6B. Set `EXO_CF_ACCOUNT_ID` and use your personal Wrangler login. Cloudflare Workers AI receives the query or new document text. Helix stores the vectors and source offsets. With this account configured, activation carries an indexed corpus forward, reusing unchanged document revisions. `exo stats` reports coverage. Optional phrases in `.exo/<tenant SHA-256>/retrieval-context.json` aid claim retrieval only.
+Start with `exo search <words>`. It returns matching entities, accepted claims and original sources separately. Use `--json` to keep IDs, offsets and the generation. Use `--generation <id>` on subsequent calls to stay on that revision.
 
-Use `search --mode text` for wording, `--mode vector` for similar source passages, `--mode claims` for supported statements and `--mode graph` for a named entity. Open the surrounding source with `show <document> --at <offset>`. Use `entities --doc <document> --type Person` to resolve identities and `ontology --summary` to see the available relationships. Follow them with `walk <name-or-id> --hops 2`, optionally restricting to `--relation <name>` or finding a shortest path with `--to <name-or-id>`. These graph and source reads work without a model.
+- `search --mode text` looks for wording across titles and complete sources, including pending documents.
+- `search --mode graph` looks up an exact name, alias or ID. A mention can exist without a supported relationship. Inspect same-name candidates with `entities --match <name>` and select the ID with the right type and source.
+- `search --mode claims` searches accepted statements. Use `claim <id>` for endpoints, qualifiers, exact quotations and surrounding context. Check whether the original supports the statement.
+- `walk <entity-id> --to <target>` follows supported relationships. Use `--relation <predicate>` or `--doc <id>` to narrow the path. Read each edge in its stated direction. `ontology --summary` lists the available types and predicates.
+- `show <document> --at <offset>` opens the original around a UTF-16 offset. Omit the offset to read the complete document.
+
+For paraphrases use `search --mode vector`. Run `exo embed` with `EXO_CF_ACCOUNT_ID` and a personal Wrangler login to index titles and supported statements with Qwen3-Embedding-0.6B. Cloudflare Workers AI receives the semantic query and new or changed embedding inputs. Optional phrases in `.exo/<tenant SHA-256>/retrieval-context.json` aid claim matching. A title match is a lead to open the source.
 
 ## Revise and rebuild
 
@@ -50,15 +56,15 @@ Run `bun exo.ts bookmarks --graph` to extract pending bookmarks with an article.
 
 Original text is retained verbatim with a SHA-256 digest. Quotes carry UTF-16 offsets into that exact stored text. Recovered legacy text must identify its provenance; joining old chunks does not prove the original bytes. Full bookmark articles must come from their original source, not the legacy truncated snippets.
 
-Processing windows are sized from the selected provider model's advertised context and output limits, conservatively counting UTF-8 bytes of encoded text. They cover the entire source and are not graph nodes. There is no fixed passage length or entity count. Interrupted, truncated or invalid model output fails the document. Exact quote and full input coverage checks do not prove exhaustive model recall; context across a transport boundary can still affect extraction.
+Processing windows are sized from the selected provider model's advertised context and output limits, conservatively counting UTF-8 bytes of encoded text. They cover the entire source and are not graph nodes. Interrupted, truncated or invalid model output fails the document. Exact quote and full input coverage checks do not prove exhaustive model recall; context across a transport boundary can still affect extraction.
 
-Hybrid search combines source and title BM25, exact alias lookup, and semantic matches. Jev verifies observations and mapped relationships. GLM writes extractions and ontology drafts. Searchable passages carry offsets into the original text and never create graph relationships.
+Helix owns the graph and original observations. Activation builds a read-only index for the verified generation and publishes it after the active head changes. The embedded CLI opens that index without a server. If a generation lacks an index, its first read builds one from Helix. Local searches use BM25 on titles, full documents and statements. Hybrid and claim searches group English word forms. Text search keeps the original words. Entity names and aliases match exactly after case and Unicode normalization. Only explicit semantic queries contact Workers AI during search.
 
 ## Commands and implementation
 
 extract replaces link/name. ontology draft/revise replaces generated categories and the old model maintenance flow. ingest, docs, show, entities, search and walk read the new generation. Generation builds review identities and apply the ontology. Activation verifies a finished generation before publication. The separate SQLite reader is unchanged. See proofs/README.md for the bounded safety claims and source mapping.
 
-knowledge.ts owns observation schemas and deterministic mapping. extraction.ts owns source loading, extraction artifacts and model verification. graph.ts owns immutable graph generations, revision comparison and readers. Models and Helix remain the external service boundaries.
+knowledge.ts owns observation schemas and deterministic mapping. extraction.ts owns source loading, extraction artifacts and model verification. graph.ts owns generation changes. read-index.ts publishes immutable lookup data. query.ts and explore.ts read it. The Models and Helix modules own external service access.
 
 ```sh
 bunx tsc --noEmit

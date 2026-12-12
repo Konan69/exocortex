@@ -1,8 +1,8 @@
-import { OpenAiClient, OpenAiEmbeddingModel } from "@effect/ai-openai"
 import { OpenRouterClient, OpenRouterDecisionModel, OpenRouterLanguageModel } from "@effect/ai-openrouter"
-import { Array as Arr, Config, Context, Effect, Layer, Option, Redacted, Ref, Schedule, Schema, Semaphore } from "effect"
-import { AiError, type Decision, DecisionModel, EmbeddingModel, LanguageModel } from "effect/ai"
+import { Config, Context, Effect, Layer, Option, Redacted, Ref, Schedule, Schema, Semaphore } from "effect"
+import { AiError, type Decision, DecisionModel, LanguageModel } from "effect/ai"
 import { FetchHttpClient } from "effect/http"
+import { retrieve as retrieveVectors } from "./ai/retrieval.ts"
 import { Settings } from "./config.ts"
 
 export const Usage = Schema.Struct({
@@ -18,8 +18,6 @@ export class IncompleteGeneration extends Schema.TaggedError<IncompleteGeneratio
 
 /** OpenRouter takes ~10 decision requests a second from here before latency climbs; starts are spaced this far apart. */
 const DECISION_GAP = "100 millis"
-export const EMBED_BATCH = 64
-export const RETRIEVAL = { model: "@cf/qwen/qwen3-embedding-0.6b", dimensions: 1024 }
 const retryTransient = { schedule: Schedule.exponential("600 millis"), times: 8, while: (error: AiError.AiError) => error.isRetryable }
 
 // Readers require no model key.
@@ -31,7 +29,6 @@ const requireKey = (name: string, method: string) =>
   })
 
 export class Models extends Context.Service<Models, {
-  readonly embeddingsAvailable: boolean
   readonly retrieve: (texts: string[], kind: "queries" | "documents") => Effect.Effect<number[][], Error>
   /** Answers every decision it can; a refused or invalid decision is an `Unanswered` outcome, not a failure. */
   readonly decide: <Input extends Schema.Top, Decisions extends Record<string, Decision.Any>>(
@@ -45,15 +42,11 @@ export class Models extends Context.Service<Models, {
     readonly schema: S
   }) => Effect.Effect<S["Type"], AiError.AiError | IncompleteGeneration, S["DecodingServices"]>
   readonly capacity: Effect.Effect<{ readonly inputBytes: number; readonly outputTokens: number }, Error>
-  /** One vector per text, in order. */
-  readonly embed: (texts: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<ReadonlyArray<number>>, AiError.AiError>
   readonly usage: Effect.Effect<Usage>
 }>()("exo/Models") {
   static readonly layer = Layer.effect(Models, Effect.gen(function*() {
     const settings = yield* Settings
-    const embeddingsAvailable = (yield* optionalKey("OPENAI_API_KEY")) !== undefined
     const decisions = yield* DecisionModel.DecisionModel
-    const embeddings = yield* EmbeddingModel.EmbeddingModel
     const decideSlots = yield* Semaphore.make(settings.jevConcurrency)
     const startGate = yield* Semaphore.make(1)
     const writer = yield* LanguageModel.LanguageModel
@@ -93,14 +86,6 @@ export class Models extends Context.Service<Models, {
         return response.value
       }).pipe(Effect.retry({ times: 2, while: error => error._tag === "AiError" && error.isRetryable }), writeSlots.withPermits(1))
 
-    const embed = (texts: ReadonlyArray<string>) =>
-      requireKey("OPENAI_API_KEY", "embed").pipe(Effect.andThen(Effect.forEach(Arr.chunksOf(texts, EMBED_BATCH), (batch) =>
-        embeddings.embedMany(batch).pipe(
-          Effect.retry(retryTransient),
-          Effect.tap(() => add({ embedded: batch.length })),
-          Effect.map((response) => response.embeddings.map((embedding) => embedding.vector)),
-        )).pipe(Effect.map(Arr.flatten))))
-
     const capacity = yield* Effect.cached(Effect.tryPromise(async () => {
       const response = await fetch("https://openrouter.ai/api/v1/models")
       if (!response.ok) throw new Error(`Cannot read model context limits: HTTP ${response.status}`)
@@ -114,38 +99,17 @@ export class Models extends Context.Service<Models, {
       // A UTF-8 byte is a conservative upper bound for one byte-tokenizer token.
       return { inputBytes: model.context_length - output, outputTokens: output }
     }).pipe(Effect.mapError(error => new Error(String(error)))))
-    // Select the personal Wrangler login, independent of a caller's project or work environment.
-    const account = process.env.EXO_CF_ACCOUNT_ID
-    const credential = yield* Effect.cached(Effect.tryPromise(async () => {
-      if (!account) throw new Error("Set EXO_CF_ACCOUNT_ID for Workers AI")
-      const proc = Bun.spawn(["wrangler", "auth", "token", "--json"], {
-        cwd: process.env.HOME, env: { HOME: process.env.HOME, PATH: process.env.PATH, DO_NOT_TRACK: "1" }, stdout: "pipe", stderr: "ignore",
-      })
-      const body = await new Response(proc.stdout).text()
-      if (await proc.exited) throw new Error("Wrangler login unavailable")
-      const auth = JSON.parse(body)
-      if (auth.type !== "oauth" || !auth.token) throw new Error("Expected a Wrangler OAuth login")
-      return Redacted.make(String(auth.token))
-    }))
+
     const retrieve = Effect.fn("workersAI")(function*(texts: string[], kind: "queries" | "documents") {
-      const token = yield* credential
-      const data = yield* Effect.tryPromise(async () => {
-        const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/${RETRIEVAL.model}`, {
-          method: "POST", redirect: "error", headers: { Authorization: "Bearer " + Redacted.value(token), "Content-Type": "application/json" },
-          body: JSON.stringify({ [kind]: texts }),
-        })
-        if (!response.ok) throw new Error(`Workers AI HTTP ${response.status}`)
-        const result = Schema.decodeUnknownSync(Schema.Struct({ result: Schema.Struct({ data: Schema.Array(Schema.Array(Schema.Finite)) }) }))(await response.json())
-        return result.result.data.map(v => [...v])
+      const data = yield* Effect.tryPromise({
+        try: () => retrieveVectors(texts, kind),
+        catch: error => error instanceof Error ? error : new Error(String(error)),
       })
-      if (data.length !== texts.length || data.some(v => v.length !== RETRIEVAL.dimensions || !v.some(Boolean))) {
-        return yield* Effect.fail(new Error("Incomplete Workers AI embeddings"))
-      }
       yield* add({ embedded: data.length })
       return data
     })
 
-    return Models.of({ decide, generate, embed, retrieve, embeddingsAvailable, capacity, usage: Ref.get(usage) })
+    return Models.of({ decide, generate, retrieve, capacity, usage: Ref.get(usage) })
   }))
 
   static readonly live = Layer.unwrap(Effect.gen(function*() {
@@ -153,13 +117,11 @@ export class Models extends Context.Service<Models, {
     return Models.layer.pipe(
       Layer.provide([
         OpenRouterDecisionModel.layer({ model: settings.jevModel }),
-        OpenAiEmbeddingModel.model(settings.embeddingModel, { dimensions: settings.dimensions }),
         // GLM's reasoning cannot be switched off; minimal effort is 0 reasoning tokens and ~2 s for the same answer
         OpenRouterLanguageModel.layer({ model: settings.writerModel, config: { temperature: 0, reasoning: { effort: "minimal" } } }),
       ]),
       Layer.provide([
         OpenRouterClient.layerConfig({ apiKey: optionalKey("OPENROUTER_API_KEY") }),
-        OpenAiClient.layerConfig({ apiKey: optionalKey("OPENAI_API_KEY") }),
       ]),
       Layer.provide(FetchHttpClient.layer),
     )

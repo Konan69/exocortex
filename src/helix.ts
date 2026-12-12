@@ -1,7 +1,7 @@
 // The same SDK batches and response schemas serve both the embedded engine and HTTP.
 import { basename, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
-import { Client, g, IndexSpec, parseJson, readBatch, type ReadBatch, VectorDistanceMetric, type WriteBatch, writeBatch } from "@helix-db/helix-db"
+import { Client, g, IndexSpec, parseJson, readBatch, type ReadBatch, type WriteBatch, writeBatch } from "@helix-db/helix-db"
 import { Context, Effect, Layer, Schedule, Schema, Semaphore } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -16,25 +16,16 @@ export class HelixError extends Schema.TaggedError<HelixError>()("HelixError", {
 
 
 const INDEXES: ReadonlyArray<readonly [string, IndexSpec]> = [
-  ...["KnowledgeHead", "KnowledgeGeneration", "KnowledgeSource", "KnowledgeText", "KnowledgeEntity", "KnowledgeAlias", "KnowledgeClaim"].flatMap(label => [
+  ...["KnowledgeHead", "KnowledgeGeneration", "KnowledgeSource", "KnowledgeEntity", "KnowledgeAlias", "KnowledgeClaim"].flatMap(label => [
     [`${label}_key`, IndexSpec.nodeUniqueEquality(label, "key")] as const,
     [`${label}_scope`, IndexSpec.nodeEquality(label, "scope")] as const,
   ]),
-  ["knowledge_text_content", IndexSpec.nodeText("KnowledgeText", "content", "scope")],
-  ["knowledge_text_document", IndexSpec.nodeEquality("KnowledgeText", "documentId")],
-  ["knowledge_text_kind", IndexSpec.nodeEquality("KnowledgeText", "kind")],
-  ["knowledge_text_origin", IndexSpec.nodeEquality("KnowledgeText", "source")],
   ["knowledge_source_title", IndexSpec.nodeText("KnowledgeSource", "title", "scope")],
   ["knowledge_source_document", IndexSpec.nodeEquality("KnowledgeSource", "documentId")],
   ["knowledge_source_kind", IndexSpec.nodeEquality("KnowledgeSource", "kind")],
   ["knowledge_source_origin", IndexSpec.nodeEquality("KnowledgeSource", "source")],
   ["knowledge_generation_fingerprint", IndexSpec.nodeEquality("KnowledgeGeneration", "fingerprint")],
   ["knowledge_alias_name", IndexSpec.nodeEquality("KnowledgeAlias", "name")],
-  ["knowledge_claim_vector", IndexSpec.nodeVector("KnowledgeClaim", "embedding", 1536, VectorDistanceMetric.Cosine, "scope")],
-  ["passage_key", IndexSpec.nodeUniqueEquality("KnowledgePassage", "key")],
-  ["passage_document", IndexSpec.nodeEquality("KnowledgePassage", "documentKey")],
-  ["passage_vector", IndexSpec.nodeVector("KnowledgePassage", "embedding", 1024, VectorDistanceMetric.Cosine, "scope")],
-  ["passage_index_key", IndexSpec.nodeUniqueEquality("KnowledgePassageIndex", "key")],
   ["legacy_source_tenant", IndexSpec.nodeEquality("SourceDocument", "tenant_id")],
 ]
 

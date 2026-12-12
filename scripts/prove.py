@@ -57,7 +57,7 @@ for spec, config, expected, invariant in checks:
     if not valid:
         raise SystemExit(f'Unexpected proof result for {config}; inspect {out}')
 paths = [*sorted((ROOT / 'proofs').glob('*.tla')), *sorted((ROOT / 'proofs').glob('*.cfg')),
-         *(ROOT / 'src' / name for name in ['graph.ts', 'knowledge.ts', 'extraction.ts', 'cli.ts', 'helix.ts', 'ai.ts'])]
+         ROOT / 'exo.ts', *sorted((ROOT / 'src').rglob('*.ts'))]
 manifest = {'engineRevision': revision, 'engineBinarySha256': hashlib.sha256(Path(binary).read_bytes()).hexdigest(),
             'head': subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip(),
             'files': {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths},
