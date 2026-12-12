@@ -129,18 +129,19 @@ function lexical(index: Index, query: string, scope: Set<string>, mode: string, 
     index.docs.map(d => d.length),
     index.docs.map(d => d.titleLength),
     withClaims ? Array.from({ length: index.factCount }, (_, i) => index.factLength(i)) : [],
+    index.docs.map(d => d.contextLength ?? 0),
   ]
   const means = lengths.map(a => a.reduce((s, v) => s + v, 0) / a.length || 1)
   const documents = new Map<number, number>(),
     statements = new Map<number, number>()
   const locations = new Map<number, { start: number; idf: number }>()
   const score = (rows: Uint32Array | number[], match: "term" | "adjacent" | "alias" = "term", pairWeight = 1) => {
-    const df = [0, 0, 0]
+    const df = [0, 0, 0, 0]
     const sources = new Set<number>()
     for (let p = 0; p < rows.length; p += 4) {
       const field = rows[p]!
       df[field] = df[field]! + 1
-      if (field !== 2) sources.add(rows[p + 1]!)
+      if (field < 2) sources.add(rows[p + 1]!)
     }
     let sourceMatched = false
     const rarity = Math.log((index.docs.length + 1) / (sources.size + 0.5))
@@ -152,12 +153,16 @@ function lexical(index: Index, query: string, scope: Set<string>, mode: string, 
       const source = field === 2 ? index.factDoc(i) : i
       if (!scope.has(index.docs[source]!.id) || (match === "alias" && (field === 2 || !documents.has(i)))) continue
       if (field !== 2) sourceMatched = true
+      if (field === 3 && sources.has(i)) {
+        if (!locations.has(i)) locations.set(i, { start: rows[p + 3]!, idf: 0 })
+        continue
+      }
       const length = lengths[field]!
       const idf = Math.log((length.length + 1) / (df[field]! + 0.5))
       const confidence = match === "adjacent" ? rarity * pairWeight : idf
-      const weight = hybrid && field !== 2 && match !== "adjacent" ? rarity * idf : confidence
+      const weight = hybrid && field < 2 && match !== "adjacent" ? rarity * idf : confidence
       const value = (weight * count * (k1 + 1)) / (count + k1 * (1 - b + (b * length[i]!) / means[field]!))
-      if (field === 0 && confidence > (locations.get(i)?.idf ?? -Infinity)) locations.set(i, { start: rows[p + 3]!, idf: confidence })
+      if ((field === 0 || field === 3) && confidence > (locations.get(i)?.idf ?? -Infinity)) locations.set(i, { start: rows[p + 3]!, idf: confidence })
       const scores = field === 2 ? statements : documents
       scores.set(i, (scores.get(i) ?? 0) + value)
     }

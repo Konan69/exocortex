@@ -20,6 +20,7 @@
     "stemmer": "2.0.1"
   },
   "devDependencies": {
+    "@steipete/bird": "0.8.0",
     "@types/bun": "latest",
     "typescript": "^5"
   }

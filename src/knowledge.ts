@@ -9,7 +9,10 @@ export function canonicalJSON(value: unknown): string {
 }
 export const lookupName = (name: string) => name.normalize("NFC").trim().toLocaleLowerCase()
 
+export const BookmarkSection = Schema.Struct({ label: Schema.String, url: Schema.String, text: Schema.String })
+
 export const Source = Schema.Struct({
+  bookmarkContext: Schema.optional(Schema.Array(BookmarkSection)),
   id: Schema.String,
   title: Schema.String,
   content: Schema.String,

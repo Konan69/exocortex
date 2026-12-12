@@ -20,7 +20,12 @@ export type Fact = {
   qualifiers: readonly string[]
 }
 type Offset = [number, number]
-export type Document = Omit<Source, "content"> & {
+export const sectionText = (part: NonNullable<Source["bookmarkContext"]>[number]) =>
+  `\n\n## ${part.label}\n${part.url}\n${part.text}`
+
+export type Document = Omit<Source, "content" | "bookmarkContext"> & {
+  contextHash?: string
+  contextLength?: number
   sourceHash: string
   pending: boolean
   length: number
@@ -93,12 +98,12 @@ export async function buildIndex(
   const positions = new Map<string, number[]>()
   const byForm = new Map<string, number[]>()
   let ordinal = 0
-  const addTerms = (text: string, row: number, field: number) => {
+  const addTerms = (text: string, row: number, field: number, offset = 0) => {
     let length = 0
     const counts = new Map<string, { count: number; at: number }>()
     for (const match of text.matchAll(/[\p{L}\p{N}\p{M}]+/gu)) {
       const token = canonical(match[0])
-      if (field !== 2) {
+      if (field < 2) {
         let list = byForm.get(token)
         if (!list) {
           const stem = rootWord(token)
@@ -110,7 +115,7 @@ export async function buildIndex(
       }
       const prior = counts.get(token)
       if (prior) prior.count++
-      else counts.set(token, { count: 1, at: match.index })
+      else counts.set(token, { count: 1, at: offset + match.index })
       length++
     }
     for (const [term, { count, at }] of counts) {
@@ -121,7 +126,8 @@ export async function buildIndex(
     return length
   }
   const docs: Document[] = records.map((record, i) => {
-    const { content, ...source } = record.source
+    const { content, bookmarkContext, ...source } = record.source
+    const supplement = bookmarkContext?.map(sectionText).join("") ?? ""
     if (hash(content) !== record.sourceHash) throw Error(`Source checksum failed: ${source.id}`)
     const titleLength = addTerms(source.title, i, 1)
     return {
@@ -130,6 +136,7 @@ export async function buildIndex(
       sourceHash: record.sourceHash,
       pending: !record.extraction,
       length: addTerms(content, i, 0),
+      ...(supplement ? { contextHash: hash(supplement), contextLength: addTerms(supplement, i, 3, content.length) } : {}),
       record: store(record),
       entities: [],
       claims: [],
@@ -265,6 +272,8 @@ export function openIndex(dir: string) {
     const record = get<GenerationRecord>(doc.record)
     if (record.source.id !== doc.id || record.sourceHash !== doc.sourceHash || hash(record.source.content) !== doc.sourceHash)
       throw Error("Original source revision mismatch")
+    if (doc.contextHash && hash(record.source.bookmarkContext?.map(sectionText).join("") ?? "") !== doc.contextHash)
+      throw Error("Bookmark context revision mismatch")
     return record
   }
   const resolve = (name: string) => {
