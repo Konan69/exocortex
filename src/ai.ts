@@ -119,7 +119,7 @@ export class Models extends Context.Service<Models, {
     const credential = yield* Effect.cached(Effect.tryPromise(async () => {
       if (!account) throw new Error("Set EXO_CF_ACCOUNT_ID for Workers AI")
       const proc = Bun.spawn(["wrangler", "auth", "token", "--json"], {
-        cwd: process.env.HOME, env: { HOME: process.env.HOME, PATH: process.env.PATH }, stdout: "pipe", stderr: "ignore",
+        cwd: process.env.HOME, env: { HOME: process.env.HOME, PATH: process.env.PATH, DO_NOT_TRACK: "1" }, stdout: "pipe", stderr: "ignore",
       })
       const body = await new Response(proc.stdout).text()
       if (await proc.exited) throw new Error("Wrangler login unavailable")

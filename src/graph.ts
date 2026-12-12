@@ -817,7 +817,13 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
   const mode = filters.mode ?? "hybrid"
   const semantic = mode === "hybrid" || mode === "vector" || mode === "claims"
   const index = semantic ? yield* passageIndex(generation) : undefined
-  const metadata = index ? undefined : yield* loadGeneration(generation)
+  const metadata = semantic && !index ? yield* loadGeneration(generation) : undefined
+  if (!semantic) {
+    const marker = keyed("KnowledgeGeneration", scope)
+    const { ready } = yield* helix.read("generation_exists", readBatch().varAs("ready", marker.count())
+      .returning(["ready"]), Schema.Struct({ ready: Schema.Int }))
+    if (!ready) return yield* Effect.fail(new Error(`Unknown or unfinished generation ${generation}`))
+  }
   const occurrences = (matches: ReadonlyArray<typeof EntityView.Type>) =>
     g().nWithLabelWhere("KnowledgeEntity", Predicate.isIn("key", matches.map(match => `${scope}:${match.entityId}`)))
       .out("OCCURS_IN").hasLabel("KnowledgeSource")

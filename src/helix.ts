@@ -125,7 +125,12 @@ export class Helix extends Context.Service<Helix, {
       }).pipe(Effect.retry({ schedule: Schedule.exponential("600 millis"), times: 8, while: isTransient }))
 
     const decode = <S extends Schema.Top>(query: string, schema: S) => (text: string) =>
-      Effect.try({ try: () => parseJson(text), catch: (cause) => new HelixError({ query, message: `not JSON: ${String(cause)}` }) }).pipe(
+      Effect.try({
+        // Parse large text fields natively. Only oversized integers need Helix's lossless decoder.
+        try: () => JSON.parse(text, (_, value, context?: { source: string }) =>
+          typeof value === "number" && Math.abs(value) > Number.MAX_SAFE_INTEGER && context ? parseJson(context.source) : value),
+        catch: (cause) => new HelixError({ query, message: `not JSON: ${String(cause)}` }),
+      }).pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(schema)),
         Effect.mapError((cause) => cause instanceof HelixError ? cause : new HelixError({ query, message: String(cause) })),
       )
