@@ -142,6 +142,7 @@ function lexical(index: Index, query: string, scope: Set<string>, mode: string, 
       df[field] = df[field]! + 1
       if (field !== 2) sources.add(rows[p + 1]!)
     }
+    let sourceMatched = false
     const rarity = Math.log((index.docs.length + 1) / (sources.size + 0.5))
     for (let p = 0; p < rows.length; p += 4) {
       const field = rows[p]!,
@@ -150,6 +151,7 @@ function lexical(index: Index, query: string, scope: Set<string>, mode: string, 
       if (!withClaims && field === 2) continue
       const source = field === 2 ? index.factDoc(i) : i
       if (!scope.has(index.docs[source]!.id) || (match === "alias" && (field === 2 || !documents.has(i)))) continue
+      if (field !== 2) sourceMatched = true
       const length = lengths[field]!
       const idf = Math.log((length.length + 1) / (df[field]! + 0.5))
       const confidence = match === "adjacent" ? rarity : idf
@@ -159,7 +161,7 @@ function lexical(index: Index, query: string, scope: Set<string>, mode: string, 
       const scores = field === 2 ? statements : documents
       scores.set(i, (scores.get(i) ?? 0) + value)
     }
-    return sources.size
+    return sourceMatched
   }
   const tokens = words(query)
   const bounds = (word: string) => {
