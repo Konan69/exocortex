@@ -4,7 +4,8 @@ import * as Schema from "effect/Schema"
 import * as Stdio from "effect/Stdio"
 import * as Stream from "effect/Stream"
 import * as Struct from "effect/Struct"
-import { queries, query } from "./query.ts"
+import { queries } from "./query.ts"
+import { read } from "./pool.ts"
 
 export const stream = Effect.gen(function*() {
   const io = yield* Stdio.Stdio
@@ -18,7 +19,7 @@ export const stream = Effect.gen(function*() {
     Stream.mapEffect(line => Effect.promise(async () => {
       try {
         const [command, ...args] = decode(line)
-        return JSON.stringify(await query(command, args, session)) + "\n"
+        return (await read(command, args, session)) + "\n"
       } catch (cause) {
         return JSON.stringify({ error: cause instanceof Error ? cause.message : String(cause) }) + "\n"
       }

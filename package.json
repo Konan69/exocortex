@@ -3,11 +3,11 @@
   "type": "module",
   "private": true,
   "bin": {
-    "exo": "exo.ts"
+    "exo": "dist/exo"
   },
   "scripts": {
-    "build": "bun build --compile --bytecode --format=esm exo.ts --outfile dist/exo",
-    "exo": "bun exo.ts",
+    "build": "bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --bytecode --format=esm exo.ts --outfile dist/exo",
+    "exo": "./dist/exo",
     "typecheck": "tsc --noEmit",
     "prove": "python3 scripts/prove.py"
   },

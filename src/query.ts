@@ -23,7 +23,7 @@ const number = (value: string | undefined, fallback: number, minimum: number) =>
   return n
 }
 
-export async function query(command: keyof typeof queries, args: string[], session?: { index?: Index }) {
+export async function query(command: keyof typeof queries, args: string[], session?: { index?: Index }, json = false) {
   const many = { type: "string", multiple: true } as const
   const str = { type: "string" } as const
   const flag = { type: "boolean" } as const
@@ -52,17 +52,14 @@ export async function query(command: keyof typeof queries, args: string[], sessi
     },
   })
   const usage = `exo ${queries[command]} [--generation id] [--json]`
-  if (session) {
-    if (v.help) return usage
+  if (json) {
+    if (v.help) return JSON.stringify(usage)
     v.json = true
   }
   if (v.help) {
-    console.log(usage)
-    if (command === "search")
-      console.log(
-        "Local search returns entities, supported claims and original sources separately. Vector search sends the query to Workers AI."
-      )
-    return
+    return command === "search"
+      ? usage + "\nLocal search returns entities, supported claims and original sources separately. Vector search sends the query to Workers AI."
+      : usage
   }
   const scopeFlags = ["kind", "source", "doc", "category", "min-salience", "entity"]
   const allowed = {
@@ -97,7 +94,7 @@ export async function query(command: keyof typeof queries, args: string[], sessi
   if (session) session.index = index
   const stats = index.read<{ id: string; corpusHash: string }>("stats")
   if (v.generation !== undefined && v.generation !== stats.id) throw Error("Wrong generation")
-  const print = (value: unknown) => session ? value : console.log(JSON.stringify(value, null, v.json ? undefined : 2))
+  const print = (value: unknown) => JSON.stringify(value, null, v.json ? undefined : 2)
   if (command === "stats") return print({ ...stats, retrieval: coverage(dir) })
   if (command === "ontology") {
     const o = index.read<Ontology>("ontology")
@@ -111,7 +108,7 @@ export async function query(command: keyof typeof queries, args: string[], sessi
     const record = index.record(i)
     const { id, title, content, url } = record.source
     if (v.at !== undefined) return print({ id, title, url, sourceHash: record.sourceHash, ...context(content, number(v.at, 0, 0)) })
-    return v.json ? print(record) : console.log(`${title}\n\n${content}`)
+    return v.json ? print(record) : `${title}\n\n${content}`
   }
   const scope = select(index, filters)
   if (command === "docs")
@@ -139,17 +136,19 @@ export async function query(command: keyof typeof queries, args: string[], sessi
   const results = request ? await semantic(index, request, scope, filters, top) : find(index, text, mode, filters, top, scope)
   if (v.json) return print({ generation: stats.id, ...results })
   const { entities, entityCount, claims, hits } = results
-  if (!entities.length && !claims.length && !hits.length) return console.log("Nothing found.")
-  if (entities.length) console.log(`\nEntities (${entityCount})`)
+  if (!entities.length && !claims.length && !hits.length) return "Nothing found."
+  const lines: string[] = []
+  if (entities.length) lines.push(`\nEntities (${entityCount})`)
   for (const e of entities)
-    console.log(`${e.name} [${e.type}] ${e.entityId}\n  ${e.documents.join(", ")}  ${[...e.outgoing, ...e.incoming].join(", ")}`)
-  if (claims.length) console.log("\nClaims")
-  for (const c of claims) console.log(`${c.relation}  ${c.statement}\n  ${c.documentId} --at ${c.evidence[0]!.start}  claim ${c.id}`)
+    lines.push(`${e.name} [${e.type}] ${e.entityId}\n  ${e.documents.join(", ")}  ${[...e.outgoing, ...e.incoming].join(", ")}`)
+  if (claims.length) lines.push("\nClaims")
+  for (const c of claims) lines.push(`${c.relation}  ${c.statement}\n  ${c.documentId} --at ${c.evidence[0]!.start}  claim ${c.id}`)
   if (hits.length && mode !== "claims") {
-    console.log("\nSources")
+    lines.push("\nSources")
     for (const hit of hits)
-      console.log(
+      lines.push(
         `${hit.title} [${hit.documentId}]${hit.start === undefined ? "" : " --at " + hit.start} · ${hit.match}${hit.pending ? " · unmapped" : ""}`
       )
   }
+  return lines.join("\n")
 }

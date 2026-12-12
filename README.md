@@ -4,18 +4,20 @@ Exo extracts observations from original documents, then maps those retained obse
 
 ## Run
 
+Build with `bun run build` and put `dist/exo` on PATH via a symlink. Rebuild after code changes. The binary reads this checkout's `.env` from any working directory.
+
 Requires Bun, the installed dependencies, Helix, and EXO_TENANT. Extraction and verification require OPENROUTER_API_KEY. Set HELIX_URL to use an existing server. For embedded Linux x64 builds, run `scripts/build-helix.sh` with Rust 1.99.1, set `HELIXDB_EMBEDDED_NODE_PACKAGE` to the printed path and `HELIX_URL=file:///absolute/path/to/db` to an existing database. Use one writer at a time. Configuration lives in .env; source text and extraction artifacts are private and gitignored.
 
 ```sh
-bun exo.ts extract /path/to/source-json
-bun exo.ts ontology draft /path/printed/by/extract --output ontology.json
-bun exo.ts map /path/printed/by/extract --ontology ontology.json
-bun exo.ts stats --generation <id>
-bun exo.ts activate <id>
-bun exo.ts ingest /path/to/new-source-json
-bun exo.ts embed
-bun exo.ts search 'garden planner' --entity Atlas
-bun exo.ts walk 'Garden Planner'
+exo extract /path/to/source-json
+exo ontology draft /path/printed/by/extract --output ontology.json
+exo map /path/printed/by/extract --ontology ontology.json
+exo stats --generation <id>
+exo activate <id>
+exo ingest /path/to/new-source-json
+exo embed
+exo search 'garden planner' --entity Atlas
+exo walk 'Garden Planner'
 ```
 
 Source files contain id, title, and content. They can also carry kind, source, url, category, salience, and metadata. Source ids must be unique within an input directory. Replacing changed text requires ingest --replace. Extraction does not receive the ontology. Its free-form kinds and predicates remain available even when the current ontology cannot map them.
@@ -24,7 +26,7 @@ Ontology types have name, description, match and identityNamespaces. Relation de
 
 Start with `exo search <words>`. It returns matching entities, accepted claims and original sources separately. Use `--json` to keep IDs, offsets and the generation. Use `--generation <id>` on subsequent calls to stay on that revision.
 
-For repeated reads, run `bun run build` from this checkout, then keep `./dist/exo stream` open. Rebuild after code changes or run `bun exo.ts stream` directly. Send one JSON array of command arguments per line, such as `["search","garden planner","--top","3"]`. Each line returns the usual JSON result or an `error` object. The process reuses the open index until the selected generation changes. Close stdin to exit.
+On Linux, compiled commands share a read-only process over a private Unix socket. The first read starts it, and it exits after five idle minutes. Each request resolves its own generation and filters. For scripts, `exo stream` takes one JSON array of arguments per line and returns one JSON result or error per line.
 
 - `search --mode text` looks for wording across titles and complete sources, including pending documents.
 - `search --mode graph` looks up an exact name, alias or ID. A mention can exist without a supported relationship. Inspect same-name candidates with `entities --match <name>` and select the ID with the right type and source.
@@ -37,9 +39,9 @@ For paraphrases use `search --mode vector`. Run `exo embed` with `EXO_CF_ACCOUNT
 ## Revise and rebuild
 
 ```sh
-bun exo.ts ontology revise --ontology revised.json
-bun exo.ts rebalance /path/to/complete-corpus --ontology revised.json
-bun exo.ts activate <replacement-id>
+exo ontology revise --ontology revised.json
+exo rebalance /path/to/complete-corpus --ontology revised.json
+exo activate <replacement-id>
 ```
 
 Revision comparison replays rules on the same stored extraction records without model calls or writes. It reports changed claims, entities and comparability. Removed types or relationships, changed identity rules or changed endpoint contracts make the comparison structurally incompatible. Replay counts are still shown, explicitly separate from semantic accuracy. Mapping a new generation verifies candidate mapped claims before storing supported relationships. Neither model verdicts nor structural checks establish a measured accuracy rate.
@@ -50,9 +52,9 @@ Rebalance uses the supplied corpus and writes an isolated generation. Activation
 
 The hand emitter accepts `emit <out-dir> --include-pending`. It emits checked extractions and the prepared text of outstanding documents into one run. Map that run with `exo map`. The review tool reads the checked extractions from the same run. Pending sources appear in `docs`, `show`, and text search. They add zero entities and claims. `stats` reports mapped and pending document counts.
 
-After you activate a corpus generation, run `bun exo.ts bookmarks` to import the Field Theory export. The command stores new bookmarks as pending sources, imports Jev category and salience values, and retires tombstoned bookmarks. Run `bookmarks --dry-run` to see the counts before publication. Use `--replace` to replace changed text and return those bookmarks to pending.
+After you activate a corpus generation, run `exo bookmarks` to import the Field Theory export. The command stores new bookmarks as pending sources, imports Jev category and salience values, and retires tombstoned bookmarks. Run `bookmarks --dry-run` to see the counts before publication. Use `--replace` to replace changed text and return those bookmarks to pending.
 
-Run `bun exo.ts bookmarks --graph` to extract pending bookmarks with an article. If the model key is absent, the command prints the pending count and exits successfully. Use `--category` and `--min-salience` with `search` or `docs` to filter labeled sources.
+Run `exo bookmarks --graph` to extract pending bookmarks with an article. If the model key is absent, the command prints the pending count and exits successfully. Use `--category` and `--min-salience` with `search` or `docs` to filter labeled sources.
 
 ## Evidence and limits
 
