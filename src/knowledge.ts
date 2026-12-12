@@ -195,29 +195,42 @@ export function validateOntology(ontology: Ontology): void {
   }
 }
 
-export function mapExtraction(record: ExtractionRecord, ontology: Ontology): Mapping {
+export function compileOntology(ontology: Ontology) {
   validateOntology(ontology)
-  const entities = record.extraction.entities.map(entity => {
-    const matches = ontology.types.filter(type => type.match.includes(entity.kind))
-    const supported = record.entityVerdicts.find(verdict => verdict.id === entity.id)?.verdict === "supported"
-    return { id: entity.id, type: supported && matches.length === 1 ? matches[0]!.name : null, reason: !supported ? "Entity identity, aliases or description not supported" : matches.length === 1 ? "Matched extracted kind" : matches.length ? "Ambiguous type rules" : "No matching type rule" }
-  })
-  const typeOf = new Map(entities.map(entity => [entity.id, entity.type]))
-  const verdicts = new Map(record.verdicts.map(verdict => [verdict.id, verdict.verdict]))
-  const claims = record.extraction.claims.map(claim => {
-    const from = typeOf.get(claim.subject)
-    const to = claim.object.kind === "value" ? "value" : typeOf.get(claim.object.id)
-    const matches = ontology.relations.filter(relation => relation.match.includes(claim.predicate) && !!from && !!to && relation.from.includes(from) && relation.to.includes(to))
-    const supported = verdicts.get(claim.id) === "supported"
-    return { id: claim.id, relation: supported && matches.length === 1 ? matches[0]!.name : null, reason: !supported ? "Source verification did not support this claim" : matches.length === 1 ? "Matched predicate and endpoints" : matches.length ? "Ambiguous relation rules" : "No matching relation rule" }
-  })
-  const mapping = { entities, claims }
-  validateMapping(record, ontology, mapping)
-  return mapping
+  function rulesByLabel<T extends { readonly match: readonly string[] }>(rules: readonly T[]) {
+    const index = new Map<string, T[]>()
+    for (const rule of rules) for (const label of new Set(rule.match)) {
+      const entries = index.get(label) ?? []
+      entries.push(rule)
+      index.set(label, entries)
+    }
+    return index
+  }
+  const types = rulesByLabel(ontology.types)
+  const relations = rulesByLabel(ontology.relations)
+  return (record: ExtractionRecord): Mapping => {
+    const entityVerdicts = new Map(record.entityVerdicts.map(verdict => [verdict.id, verdict.verdict]))
+    const entities = record.extraction.entities.map(entity => {
+      const matches = types.get(entity.kind) ?? []
+      const supported = entityVerdicts.get(entity.id) === "supported"
+      return { id: entity.id, type: supported && matches.length === 1 ? matches[0]!.name : null, reason: !supported ? "Entity identity, aliases or description not supported" : matches.length === 1 ? "Matched extracted kind" : matches.length ? "Ambiguous type rules" : "No matching type rule" }
+    })
+    const typeOf = new Map(entities.map(entity => [entity.id, entity.type]))
+    const verdicts = new Map(record.verdicts.map(verdict => [verdict.id, verdict.verdict]))
+    const claims = record.extraction.claims.map(claim => {
+      const from = typeOf.get(claim.subject)
+      const to = claim.object.kind === "value" ? "value" : typeOf.get(claim.object.id)
+      const matches = (relations.get(claim.predicate) ?? []).filter(relation => from && to && relation.from.includes(from) && relation.to.includes(to))
+      const supported = verdicts.get(claim.id) === "supported"
+      return { id: claim.id, relation: supported && matches.length === 1 ? matches[0]!.name : null, reason: !supported ? "Source verification did not support this claim" : matches.length === 1 ? "Matched predicate and endpoints" : matches.length ? "Ambiguous relation rules" : "No matching relation rule" }
+    })
+    const mapping = { entities, claims }
+    validateMapping(record, ontology, mapping)
+    return mapping
+  }
 }
 
-export function validateMapping(record: ExtractionRecord, ontology: Ontology, mapping: Mapping): void {
-  validateOntology(ontology)
+function validateMapping(record: ExtractionRecord, ontology: Ontology, mapping: Mapping): void {
   const entities = new Map(mapping.entities.map(entity => [entity.id, entity]))
   const claims = new Map(mapping.claims.map(claim => [claim.id, claim]))
   if (entities.size !== mapping.entities.length || entities.size !== record.extraction.entities.length || record.extraction.entities.some(entity => !entities.has(entity.id))) throw new Error("Mapping must account for every extracted entity exactly once")

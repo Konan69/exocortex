@@ -9,7 +9,7 @@ import { Settings } from "./config.ts"
 import { Helix, type HelixError } from "./helix.ts"
 import { Models } from "./ai.ts"
 import { checked, io, judgeCandidates, readJSON, saveJSON } from "./extraction.ts"
-import { canonicalJSON, comparability, digest, entityKey, Evidence, ExtractedEntity, ExtractionRecord, GenerationRecord, hasExtraction, lookupName, mapExtraction, Ontology, Retirement, Source, validateOntology, validateRecord, Verdict } from "./knowledge.ts"
+import { canonicalJSON, comparability, digest, entityKey, Evidence, ExtractedEntity, ExtractionRecord, GenerationRecord, hasExtraction, lookupName, compileOntology, Ontology, Retirement, Source, validateOntology, validateRecord, Verdict } from "./knowledge.ts"
 
 const tenant = () => {
   const value = process.env.EXO_TENANT?.trim()
@@ -123,10 +123,11 @@ export function project(records: ReadonlyArray<ExtractionRecord>, ontology: Onto
   const decisions = new Map(verdicts.map(verdict => [verdict.id, verdict.verdict]))
   const evaluated = new Map<string, ResolutionCandidate>()
   const candidates = new Map<string, ResolutionCandidate>()
+  const mapExtraction = compileOntology(ontology)
   let unmappedEntities = 0, unmappedClaims = 0
   for (const record of [...records].sort((a, b) => a.source.id.localeCompare(b.source.id))) {
     validateRecord(record)
-    const mapping = mapExtraction(record, ontology)
+    const mapping = mapExtraction(record)
     const keys = new Map<string, string>()
     for (const mapped of mapping.entities) {
       if (mapped.type === null) { unmappedEntities++; continue }
@@ -392,8 +393,8 @@ export const build = Effect.fn("build")(function*(records: ReadonlyArray<Generat
       const middle = Math.ceil(chunk.length / 2)
       return writeChunk(chunk.slice(0, middle)).pipe(Effect.andThen(writeChunk(chunk.slice(middle))))
     }
-    return helix.writeGenerationBatch(query, batch)
-  }, { concurrency: 2, discard: true })
+    return helix.write(query, batch)
+  }, { discard: true })
 
   const tenantId = tenant()
   const categories = new Map<string, string>()

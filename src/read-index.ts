@@ -89,11 +89,24 @@ export async function buildIndex(
     return [start, position]
   }
   const terms = new Map<string, number[]>()
+  const positions = new Map<string, number[]>()
+  const byForm = new Map<string, number[]>()
+  let ordinal = 0
   const addTerms = (text: string, row: number, field: number) => {
     let length = 0
     const counts = new Map<string, { count: number; at: number }>()
     for (const match of text.matchAll(/[\p{L}\p{N}\p{M}]+/gu)) {
       const token = canonical(match[0])
+      if (field !== 2) {
+        let list = byForm.get(token)
+        if (!list) {
+          const stem = rootWord(token)
+          list = positions.get(stem) ?? []
+          positions.set(stem, list)
+          byForm.set(token, list)
+        }
+        list.push(ordinal++, match.index)
+      }
       const prior = counts.get(token)
       if (prior) prior.count++
       else counts.set(token, { count: 1, at: match.index })
@@ -206,6 +219,7 @@ export async function buildIndex(
     }
     append("#" + stem, merged)
   }
+  for (const [stem, list] of positions) append("@" + stem, list)
   await postings.end()
   directoryPages("terms", Object.entries(dictionary))
   await pack.end()
@@ -256,6 +270,6 @@ export function openIndex(dir: string) {
     const i = /^[a-f0-9]{64}$/.test(name) ? ids(name) : undefined
     return i === undefined ? (aliases(canonical(name)) ?? []) : [i]
   }
-  return { dir, read, docs, node, fact, factDoc, factLength, factCount: facts.length / 4, claimId, term, record, resolve }
+  return { dir, read, docs, node, fact, factDoc, factLength, factCount: facts.length / 4, claimId, term, record, resolve, postings: () => array("postings") }
 }
 export type Index = ReturnType<typeof openIndex>

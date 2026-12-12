@@ -1,4 +1,3 @@
-import { join } from "node:path"
 import { categoryKey, rootWord, words, type Fact, type Index, type Node, type Document } from "./read-index.ts"
 
 export type Filters = {
@@ -121,9 +120,9 @@ export function cited(index: Index, fact: Fact) {
   return { ...fact, sourceHash, title: source.title, url: source.url, evidence }
 }
 
-function lexical(index: Index, query: string, scope: Set<string>, withClaims: boolean) {
-  const file = join(index.dir, "postings")
-  const data = Bun.file(file).size ? new Uint32Array(Bun.mmap(file, { shared: false }).buffer) : new Uint32Array()
+function lexical(index: Index, query: string, scope: Set<string>, mode: string, matches: Node[]) {
+  const hybrid = mode === "hybrid", withClaims = mode !== "text"
+  const data = index.postings()
   const k1 = 1.2,
     b = 0.75
   const lengths = [
@@ -135,29 +134,87 @@ function lexical(index: Index, query: string, scope: Set<string>, withClaims: bo
   const documents = new Map<number, number>(),
     statements = new Map<number, number>()
   const locations = new Map<number, { start: number; idf: number }>()
-  const tokens = words(query)
-  for (const term of new Set(withClaims ? tokens.map(rootWord) : tokens)) {
-    const bounds = (withClaims ? index.term("#" + term) : undefined) ?? index.term(term)
-    if (!bounds) continue
-    const [start, end] = bounds
+  const score = (rows: Uint32Array | number[], match: "term" | "adjacent" | "alias" = "term") => {
     const df = [0, 0, 0]
-    for (let p = start; p < end; p += 4) {
-      const field = data[p]!
+    const sources = new Set<number>()
+    for (let p = 0; p < rows.length; p += 4) {
+      const field = rows[p]!
       df[field] = df[field]! + 1
+      if (field !== 2) sources.add(rows[p + 1]!)
     }
-    for (let p = start; p < end; p += 4) {
-      const field = data[p]!,
-        i = data[p + 1]!,
-        count = data[p + 2]!
+    const rarity = Math.log((index.docs.length + 1) / (sources.size + 0.5))
+    for (let p = 0; p < rows.length; p += 4) {
+      const field = rows[p]!,
+        i = rows[p + 1]!,
+        count = rows[p + 2]!
       if (!withClaims && field === 2) continue
       const source = field === 2 ? index.factDoc(i) : i
-      if (!scope.has(index.docs[source]!.id)) continue
+      if (!scope.has(index.docs[source]!.id) || (match === "alias" && (field === 2 || !documents.has(i)))) continue
       const length = lengths[field]!
       const idf = Math.log((length.length + 1) / (df[field]! + 0.5))
-      const score = (idf * count * (k1 + 1)) / (count + k1 * (1 - b + (b * length[i]!) / means[field]!))
-      if (field === 0 && idf > (locations.get(i)?.idf ?? -Infinity)) locations.set(i, { start: data[p + 3]!, idf })
+      const confidence = match === "adjacent" ? rarity : idf
+      const weight = hybrid && field !== 2 && match !== "adjacent" ? rarity * idf : confidence
+      const value = (weight * count * (k1 + 1)) / (count + k1 * (1 - b + (b * length[i]!) / means[field]!))
+      if (field === 0 && confidence > (locations.get(i)?.idf ?? -Infinity)) locations.set(i, { start: rows[p + 3]!, idf: confidence })
       const scores = field === 2 ? statements : documents
-      scores.set(i, (scores.get(i) ?? 0) + score)
+      scores.set(i, (scores.get(i) ?? 0) + value)
+    }
+    return sources.size
+  }
+  const tokens = words(query)
+  const bounds = (word: string) => {
+    if (!withClaims) return index.term(word)
+    const stem = rootWord(word)
+    return index.term("#" + stem) ?? index.term(stem)
+  }
+  const unresolved: string[] = []
+  const seen = new Set<number>()
+  for (const word of new Set(tokens)) {
+    const row = bounds(word)
+    if (row && seen.has(row[0])) continue
+    if (row) seen.add(row[0])
+    if (!row || !score(data.subarray(...row))) unresolved.push(word)
+  }
+  if (hybrid) {
+    const initials = tokens.map(t => t[0]).join("").toUpperCase()
+    if (tokens.length > 1 && matches.some(e => e.aliases.includes(initials))) {
+      const row = bounds(initials.toLowerCase())
+      if (row && !seen.has(row[0])) score(data.subarray(...row), "alias")
+    }
+    let ordinal = 0
+    const ends = index.docs.flatMap(doc => [(ordinal += doc.titleLength), (ordinal += doc.length)])
+    const pairs = new Set<string>()
+    const adjacent = (a: string, b: string, compound = false) => {
+      const left = index.term("@" + rootWord(a))
+      const right = index.term("@" + rootWord(b))
+      if (!left || !right) return
+      const key = left[0] + ":" + right[0]
+      if (pairs.has(key)) return
+      pairs.add(key)
+      const rows: number[] = []
+      let field = 0, last = -1
+      for (let i = left[0], j = right[0]; i < left[1] && j < right[1]; ) {
+        const next = data[i]! + 1
+        if (data[j]! < next) {
+          j += 2
+          continue
+        }
+        if (data[j] === next) {
+          while (ends[field]! < next) field++
+          if (next < ends[field]!) {
+            if (last === field) rows[rows.length - 2]!++
+            else rows.push(1 - (field % 2), Math.floor(field / 2), 1, data[i + 1]!)
+            last = field
+          }
+        }
+        i += 2
+      }
+      score(rows, compound ? "term" : "adjacent")
+    }
+    for (let i = 1; i < tokens.length; i++) adjacent(tokens[i - 1]!, tokens[i]!)
+    for (const token of unresolved) {
+      if (!/^\p{L}+$/u.test(token)) continue
+      for (let j = 1; j < token.length; j++) adjacent(token.slice(0, j), token.slice(j), true)
     }
   }
   return { documents, statements, locations }
@@ -187,7 +244,7 @@ export function find(index: Index, query: string, mode: string, filters: Filters
           statements: new Map<number, number>(),
           locations: new Map<number, { start: number; idf: number }>(),
         }
-      : lexical(index, query, scope, mode !== "text")
+      : lexical(index, query, scope, mode, matches)
   const constrained = filters.entity && new Set(index.resolve(filters.entity).map(i => index.node(i).entityId))
   const allowed = (c: Fact) =>
     scope.has(c.documentId) &&

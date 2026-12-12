@@ -43,7 +43,6 @@ export class Helix extends Context.Service<Helix, {
   ) => Effect.Effect<S["Type"], HelixError, S["DecodingServices"]>
   /** Serialized: one write in flight. `durable: false` acknowledges before the commit reaches object storage. */
   readonly write: (query: string, batch: WriteBatch, options?: { readonly durable?: boolean }) => Effect.Effect<void, HelixError>
-  readonly writeGenerationBatch: (query: string, batch: WriteBatch) => Effect.Effect<void, HelixError>
   readonly writeReturning: <S extends Schema.Top>(
     query: string,
     batch: WriteBatch,
@@ -133,7 +132,6 @@ export class Helix extends Context.Service<Helix, {
       (disk ? local(disk, query, batch, false) : post(query, batch.toQueryJson({ queryName: query }), {})).pipe(Effect.flatMap(decode(query, schema)))
     const write = (query: string, batch: WriteBatch, options?: { readonly durable?: boolean }) =>
       writer.withPermits(1)(Effect.asVoid(send(query, batch, options?.durable ?? true)))
-    const writeGenerationBatch = (query: string, batch: WriteBatch) => Effect.asVoid(send(query, batch, true))
     const writeReturning = <S extends Schema.Top>(query: string, batch: WriteBatch, schema: S) =>
       writer.withPermits(1)(send(query, batch, true)).pipe(Effect.flatMap(decode(query, schema)))
 
@@ -167,7 +165,6 @@ export class Helix extends Context.Service<Helix, {
     return Helix.of({
       read,
       write,
-      writeGenerationBatch,
       writeReturning,
       raw,
       ensureIndexes: yield* Effect.cached(ensureIndexes),

@@ -21,17 +21,16 @@ function currentToken(home: string) {
 }
 
 async function wranglerToken(home: string) {
-  const proc = Bun.spawn(["wrangler", "auth", "token", "--json"], {
+  let credential: unknown
+  const proc = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "wrangler.ts")], {
     cwd: home,
     env: { HOME: home, PATH: process.env.PATH, DO_NOT_TRACK: "1" },
-    stdout: "pipe",
+    stdout: "ignore",
     stderr: "ignore",
+    ipc(message) { credential = message },
   })
-  const body = await new Response(proc.stdout).text()
-  if (await proc.exited) throw new Error("Wrangler login unavailable")
-  const auth = JSON.parse(body)
-  if (auth?.type !== "oauth" || !bearer(auth.token)) throw new Error("Expected a Wrangler OAuth login")
-  return auth.token
+  if (await proc.exited || !bearer(credential)) throw new Error("Personal Wrangler OAuth login unavailable")
+  return credential
 }
 
 export async function retrieve(texts: string[], kind: "queries" | "documents"): Promise<number[][]> {
