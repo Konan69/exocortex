@@ -890,34 +890,39 @@ export const search = Effect.fn("search")(function*(generation: string | undefin
       const eligible = filtered ? (filtered.rows ?? []).map(d => index.documents[d.documentId]!) : Object.values(index.documents)
       if (!eligible.length) return []
       const vector = PropertyValue.f32Array(request.success[0]!)
-      let candidates = g().nWithLabelWhere("KnowledgePassage", Predicate.isIn("documentKey", eligible))
-      if (mode === "claims") candidates = candidates.hasKey("claimId")
-      if (mode === "vector") candidates = candidates.where(Predicate.not(Predicate.hasKey("claimId")))
-      // Helix caps restricted vector searches at 800 rows, before grouping by document.
-      const size = Math.min(800, index.passages + index.claims)
-      const pool = Math.min(eligible.length, poolFor(top))
-      for (let k = Math.min(size, pool * 4); k; k = Math.min(size, k * 2)) {
+      const PassageHit = Schema.Struct({
+        documentKey: Schema.String, start: Schema.Int, end: Schema.Int,
+        claimId: Schema.optional(Schema.NullOr(Schema.String)), distance: Schema.Finite,
+      })
+      // Helix caps a page at 800 passages. The first hit for each revision is its
+      // best, so exclude those revisions when fetching the next distinct documents.
+      const matched = new Map<string, typeof PassageHit.Type>()
+      const pool = Math.min(eligible.length, mode === "hybrid" ? poolFor(top) : top)
+      const k = Math.min(800, Math.min(eligible.length, poolFor(top)) * 4)
+      while (matched.size < pool) {
+        const remaining = eligible.filter(key => !matched.has(key))
+        let candidates = g().nWithLabelWhere("KnowledgePassage", Predicate.isIn("documentKey", remaining))
+        if (mode === "claims") candidates = candidates.hasKey("claimId")
+        if (mode === "vector") candidates = candidates.where(Predicate.not(Predicate.hasKey("claimId")))
         const nearest = candidates.vectorSearchWith("KnowledgePassage", "embedding", vector, k, passageScope())
-        const result = yield* helix.read("search_passages", readBatch().varAs("rows", nearest.project([
+        const { rows } = yield* helix.read("search_passages", readBatch().varAs("rows", nearest.project([
           ...props("documentKey", "start", "end", "claimId"), PropertyProjection.renamed("$distance", "distance"),
-        ])).returning(["rows"]), Rows(Schema.Struct({
-          documentKey: Schema.String, start: Schema.Int, end: Schema.Int,
-          claimId: Schema.optional(Schema.NullOr(Schema.String)), distance: Schema.Finite,
-        })))
-        const hits = result.rows ?? []
-        const matched = new Set(hits.map(r => r.documentKey))
-        if (hits.length < k || k === size || matched.size >= pool) {
-          if (!matched.size) break
-          const docs = filtered ?? (yield* helix.read("passage_sources", readBatch().varAs("rows",
-            g().nWithLabelWhere("KnowledgeSource", Predicate.isIn("key", Object.entries(index.documents)
-              .filter(([, revision]) => matched.has(revision)).map(([id]) => `${scope}:${id}`))).project(hitFields))
-            .returning(["rows"]), Rows(Hit)))
-          const byRevision = new Map(docs.rows?.map(d => [index.documents[d.documentId]!, d]))
-          // Helix cosine distance is (1 - cosine similarity) / 2.
-          channels.push(hits.map(r => ({ ...byRevision.get(r.documentKey)!, start: r.start, end: r.end,
-            claimId: r.claimId ?? undefined, similarity: 1 - 2 * r.distance })))
-          break
+        ])).returning(["rows"]), Rows(PassageHit))
+        for (const hit of rows ?? []) {
+          if (!matched.has(hit.documentKey)) matched.set(hit.documentKey, hit)
+          if (matched.size === pool) break
         }
+        if (!rows || rows.length < k) break
+      }
+      if (matched.size) {
+        const docs = filtered ?? (yield* helix.read("passage_sources", readBatch().varAs("rows",
+          g().nWithLabelWhere("KnowledgeSource", Predicate.isIn("key", Object.entries(index.documents)
+            .filter(([, revision]) => matched.has(revision)).map(([id]) => `${scope}:${id}`))).project(hitFields))
+          .returning(["rows"]), Rows(Hit)))
+        const byRevision = new Map(docs.rows?.map(d => [index.documents[d.documentId]!, d]))
+        // Helix cosine distance is (1 - cosine similarity) / 2.
+        channels.push([...matched.values()].map(r => ({ ...byRevision.get(r.documentKey)!, start: r.start, end: r.end,
+          claimId: r.claimId ?? undefined, similarity: 1 - 2 * r.distance })))
       }
     } else if (metadata?.embeddingModel && models.embeddingsAvailable && metadata.claims > 0) {
       const settings = yield* Settings
