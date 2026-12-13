@@ -351,16 +351,22 @@ export const build = Effect.fn("build")(function*(records: ReadonlyArray<Generat
   const cached = resolutionSaved ? yield* readJSON(resolutionFile, Resolution.fields.verdicts) : []
   if (previous) {
     const prior = previous.generation.resolution?.verdicts ?? []
-    if (unchanged.size === previousRecords.size && unchanged.size === extracted.length) {
+    const attributed = new Set(extracted.filter(({ source }) => {
+      const old = previousRecords.get(source.id)?.source
+      return old && old.kind === source.kind && old.source === source.source
+        && URL.parse(old.url)?.hostname === URL.parse(source.url)?.hostname
+    }).map(record => record.source.id))
+    if (unchanged.size === previousRecords.size && unchanged.size === extracted.length && attributed.size === extracted.length) {
       resolutionVerdicts = prior
     } else if (prior.length) {
       const before = yield* checked(() => project([...previousRecords.values()], ontology, prior))
       const after = yield* checked(() => project(extracted, ontology, prior))
-      resolutionVerdicts = prior.filter(({ id }) => {
+      resolutionVerdicts = prior.filter(({ id, verdict }) => {
         const oldPair = before.evaluated.get(id)
         const newPair = after.evaluated.get(id)
         return oldPair && newPair && oldPair.left.source.id === newPair.left.source.id && oldPair.right.source.id === newPair.right.source.id
           && unchanged.has(newPair.left.source.id) && unchanged.has(newPair.right.source.id)
+          && (verdict !== "supported" || (attributed.has(newPair.left.source.id) && attributed.has(newPair.right.source.id)))
       })
     }
   }
