@@ -1,5 +1,5 @@
 import { OpenRouterClient, OpenRouterDecisionModel, OpenRouterLanguageModel } from "@effect/ai-openrouter"
-import { Config, Context, Effect, Layer, Option, Redacted, Ref, Schedule, Schema, Semaphore } from "effect"
+import { Config, Context, Effect, Layer, Option, Predicate, Redacted, Ref, Schedule, Schema, Semaphore } from "effect"
 import { AiError, type Decision, DecisionModel, LanguageModel } from "effect/ai"
 import { FetchHttpClient } from "effect/http"
 import { retrieve as retrieveVectors } from "./ai/retrieval.ts"
@@ -15,6 +15,14 @@ export type Usage = typeof Usage.Type
 const noUsage: Usage = { generations: 0, promptTokens: 0, completionTokens: 0, decisions: 0, decisionTokens: 0, decisionCost: 0, embedded: 0 }
 
 export class IncompleteGeneration extends Schema.TaggedError<IncompleteGeneration, { readonly brand: unique symbol }>()("IncompleteGeneration", { reason: Schema.String }) {}
+
+class ModelCatalogError extends Schema.TaggedError<ModelCatalogError, { readonly brand: unique symbol }>()("ModelCatalogError", {
+  model: Schema.String, cause: Schema.Defect(),
+}) {
+  override get message() {
+    return `Cannot load model limits for ${this.model}: ${this.cause instanceof Error ? this.cause.message : String(this.cause)}`
+  }
+}
 
 /** OpenRouter takes ~10 decision requests a second from here before latency climbs; starts are spaced this far apart. */
 const DECISION_GAP = "100 millis"
@@ -84,21 +92,27 @@ export class Models extends Context.Service<Models, {
         yield* add({ generations: 1, promptTokens: response.usage.inputTokens.total ?? 0, completionTokens: response.usage.outputTokens.total ?? 0 })
         if (response.finishReason !== "stop") return yield* new IncompleteGeneration({ reason: response.finishReason })
         return response.value
-      }).pipe(Effect.retry({ times: 2, while: error => error._tag === "AiError" && error.isRetryable }), writeSlots.withPermits(1))
+      }).pipe(Effect.retry({ times: 2, while: error => Predicate.isTagged(error, "AiError") && error.isRetryable }), writeSlots.withPermits(1))
 
-    const capacity = yield* Effect.cached(Effect.tryPromise(async () => {
-      const response = await fetch("https://openrouter.ai/api/v1/models")
-      if (!response.ok) throw new Error(`Cannot read model context limits: HTTP ${response.status}`)
-      const catalog = Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Array(Schema.Struct({
+    const capacity = yield* Effect.cached(Effect.gen(function*() {
+      const data = yield* Effect.tryPromise({
+        try: async signal => {
+          const response = await fetch("https://openrouter.ai/api/v1/models", { signal })
+          if (!response.ok) throw new Error(`HTTP ${response.status}`)
+          return response.json()
+        },
+        catch: cause => new ModelCatalogError({ model: settings.writerModel, cause }),
+      })
+      const catalog = yield* Schema.decodeUnknownEffect(Schema.Struct({ data: Schema.Array(Schema.Struct({
         id: Schema.String, context_length: Schema.Finite,
         top_provider: Schema.Struct({ max_completion_tokens: Schema.NullOr(Schema.Finite) }),
-      })) }))(await response.json())
+      })) }))(data)
       const model = catalog.data.find(model => model.id === settings.writerModel)
       const output = model?.top_provider.max_completion_tokens
-      if (!model || !output || model.context_length <= output) throw new Error(`No usable context/output limits for ${settings.writerModel}`)
+      if (!model || !output || model.context_length <= output) return yield* Effect.fail(new Error(`No usable context/output limits for ${settings.writerModel}`))
       // A UTF-8 byte is a conservative upper bound for one byte-tokenizer token.
       return { inputBytes: model.context_length - output, outputTokens: output }
-    }).pipe(Effect.mapError(error => new Error(String(error)))))
+    }))
 
     const retrieve = Effect.fn("workersAI")(function*(texts: string[], kind: "queries" | "documents") {
       const data = yield* Effect.tryPromise({

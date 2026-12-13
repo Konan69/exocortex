@@ -1,5 +1,9 @@
 {
   "plugins": ["typescript", "effecttsgo"],
+  "jsPlugins": [
+    { "name": "anti-slop-effect", "specifier": "./node_modules/rat-stack/tools/oxlint/anti-slop/effect/index.ts" },
+    { "name": "rat-stack-patterns", "specifier": "./node_modules/rat-stack/scripts/oxlint-plugin-patterns.ts" }
+  ],
   "rules": {
     "effecttsgo/floating-effect": "error",
     "effecttsgo/missing-effect-error": "error",
@@ -7,6 +11,24 @@
     "effecttsgo/missing-return-yield-star": "error",
     "effecttsgo/missing-star-in-yield-effect-gen": "error",
     "effecttsgo/return-effect-in-gen": "error",
-    "effecttsgo/unsafe-effect-type-assertion": "error"
+    "effecttsgo/unsafe-effect-type-assertion": "error",
+    "effecttsgo/try-catch-in-effect-gen": "error",
+    "effecttsgo/run-effect-inside-effect": "error",
+    "effecttsgo/schema-sync-in-effect": "error",
+    "effecttsgo/leaking-requirements": "error",
+    "effecttsgo/missing-layer-context": "error",
+    "effecttsgo/any-unknown-in-error-context": "error",
+    "effecttsgo/unknown-in-effect-catch": "error",
+    "effecttsgo/catch-unfailable-effect": "error",
+    "anti-slop-effect/no-manual-effect-error-tag": "error",
+    "anti-slop-effect/no-manual-tag-comparison": "error",
+    "anti-slop-effect/no-manual-tagged-construction": "error",
+    "anti-slop-effect/no-service-constructor-imports": "error",
+    "anti-slop-effect/prefer-effect-match": "error",
+    "anti-slop-effect/no-manual-tagged-type": "error",
+    "anti-slop-effect/prefer-tagged-error-handling": "error",
+    "anti-slop-effect/require-operation-span": "error",
+    "anti-slop-effect/require-cause-when-narrowing": "error",
+    "rat-stack-patterns/effect-try-needs-catch": "error"
   }
 }

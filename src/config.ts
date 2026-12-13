@@ -1,5 +1,5 @@
 import { projectRoot } from "./root.ts"
-import { Config, Context, Effect, Layer } from "effect"
+import { Config, Context, Effect, Layer, Option } from "effect"
 
 export class Settings extends Context.Service<Settings, {
   readonly helixUrl: string
@@ -16,8 +16,8 @@ export class Settings extends Context.Service<Settings, {
   static readonly layer = Layer.effect(Settings, Effect.gen(function*() {
     const helixUrl = yield* Config.option(Config.String("HELIX_URL"))
     return Settings.of({
-      helixUrl: helixUrl._tag === "Some" ? helixUrl.value : "http://localhost:6972",
-      helixExternal: helixUrl._tag === "Some",
+      helixUrl: Option.getOrElse(helixUrl, () => "http://localhost:6972"),
+      helixExternal: Option.isSome(helixUrl),
       jevModel: "typesafe/jev-1.13",
       jevConcurrency: yield* Config.Int("EXO_JEV_CONCURRENCY").pipe(Config.withDefault(64)),
       writerModel: yield* Config.String("EXO_MODEL").pipe(Config.withDefault("z-ai/glm-5.3-flash")),

@@ -110,13 +110,13 @@ export const generationRecords = Effect.fn("generationRecords")(function*(genera
   const helix = yield* Helix
   const scope = Predicate.eq("scope", `${tenant()}:${generation}`)
   const sources = g().nWithLabelWhere("KnowledgeSource", filters ? Predicate.and([scope, ...sourcePredicates(filters)]) : scope)
-  const decode = Schema.decodeUnknownSync(GenerationRecord)
+  const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(GenerationRecord))
   const records: GenerationRecord[] = []
   const ids = yield* helix.read("source_keys", readBatch().varAs("rows", sources.project(props("key"))).returning(["rows"]), Rows(Schema.Struct({ key: Schema.String })))
   for (const page of Arr.chunksOf(ids.rows ?? [], 64)) {
     const selected = g().nWithLabelWhere("KnowledgeSource", Predicate.isIn("key", page.map(row => row.key)))
     const data = yield* helix.read("generation_sources", readBatch().varAs("rows", selected.project(props("documentId", "title", "payload"))).returning(["rows"]), Rows(StoredSource))
-    for (const row of data.rows ?? []) records.push(yield* checked(() => decode(JSON.parse(row.payload))))
+    for (const row of data.rows ?? []) records.push(yield* decode(row.payload))
   }
   return records
 })
@@ -650,12 +650,11 @@ export const claims = Effect.fn("claims")(function*(generation: string) {
 const materialize = Effect.fn("materialize")(function*(generation: Generation, records: readonly GenerationRecord[],
   nodes: readonly (typeof EntityView.Type)[], assertions: readonly (typeof Claim.Type)[], projection: ReturnType<typeof project>) {
   const root = indexRoot((yield* Settings).helixUrl,tenant())
-  const decodeEvidence = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Evidence)))
-  const decodeQualifiers = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)))
-  const facts: Fact[] = yield* checked(() => assertions.map(c => ({
-    ...c, evidence: decodeEvidence(c.evidence),
-    qualifiers: decodeQualifiers(c.qualifiers),
-  })))
+  const facts: readonly Fact[] = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({
+    ...Claim.fields,
+    evidence: Schema.fromJsonString(Schema.Array(Evidence)),
+    qualifiers: Schema.fromJsonString(Schema.Array(Schema.String)),
+  })))(assertions)
   const linked = nodes.map(node => ({ ...node, mentions: projection.entities.get(node.entityId)!.mentions }))
   const directory = yield* io(() => buildIndex(root,generation,records,linked,facts))
   yield* checked(() => publish(root,directory,generation.id))
@@ -680,5 +679,6 @@ export const embedGeneration = Effect.fn("embedGeneration")(function*(directory:
   const models=yield* Models
   const notes=join((yield* Settings).root,".exo",digest(tenant()),"retrieval-context.json")
   const context=(yield* io(()=>Bun.file(notes).exists())) ? yield* readJSON(notes,Schema.Record(Schema.String,Schema.String)) : {}
-  return yield* io(()=>embed(openIndex(directory),previous,context,texts=>Effect.runPromise(models.retrieve(texts,"documents"))))
+  const run = Effect.runPromiseWith(yield* Effect.context<Models>())
+  return yield* io(() => embed(openIndex(directory), previous, context, texts => run(models.retrieve(texts, "documents"))))
 })

@@ -9,7 +9,8 @@
     "build": "bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --bytecode --format=esm exo.ts --outfile dist/exo",
     "exo": "./dist/exo",
     "typecheck": "tsc --noEmit",
-    "lint": "effect-tsgo oxlint --type-aware exo.ts src scripts",
+    "prelint": "bun scripts/check-lint.mjs",
+    "lint": "bun --bun effect-tsgo oxlint --type-aware --deny-warnings exo.ts src scripts",
     "prove": "python3 scripts/prove.py"
   },
   "dependencies": {
@@ -22,10 +23,12 @@
   },
   "devDependencies": {
     "@effect/tsgo": "0.78.0",
+    "@oxlint/plugins": "1.96.0",
     "@steipete/bird": "0.8.0",
     "@types/bun": "latest",
     "oxlint": "1.96.0",
     "oxlint-tsgolint": "7.0.2009",
+    "rat-stack": "github:joelhooks/rat-stack#e778e4d7068a57f3444ba8f11d629ebbc5852293",
     "ratstack": "0.1.0",
     "typescript": "^5"
   }

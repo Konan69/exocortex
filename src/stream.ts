@@ -10,20 +10,22 @@ import { read } from "./pool.ts"
 export const stream = Effect.gen(function*() {
   const io = yield* Stdio.Stdio
   const session = {}
-  const decode = Schema.decodeUnknownSync(Schema.fromJsonString(
+  const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(
     Schema.TupleWithRest(Schema.Tuple([Schema.Literals(Struct.keys(queries))]), [Schema.String])
   ))
   yield* io.stdin.pipe(
     Stream.decodeText,
     Stream.splitLines,
-    Stream.mapEffect(line => Effect.promise(async () => {
-      try {
-        const [command, ...args] = decode(line)
-        return (await read(command, args, session)) + "\n"
-      } catch (cause) {
-        return JSON.stringify({ error: cause instanceof Error ? cause.message : String(cause) }) + "\n"
-      }
-    })),
+    Stream.mapEffect(line => decode(line).pipe(
+      Effect.flatMap(([command, ...args]) => Effect.tryPromise({
+        try: () => read(command, args, session),
+        catch: cause => cause instanceof Error ? cause : new Error(String(cause)),
+      })),
+      Effect.match({
+        onSuccess: output => output + "\n",
+        onFailure: error => JSON.stringify({ error: error.message }) + "\n",
+      }),
+    )),
     Stream.run(io.stdout())
   )
 })
