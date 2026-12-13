@@ -335,7 +335,6 @@ export const build = Effect.fn("build")(function*(records: ReadonlyArray<Generat
       if (!hasExtraction(record) && digest(record.source.content) !== record.sourceHash) throw new Error(`Source checksum mismatch for ${record.source.id}`)
     }
   })
-  const models = yield* Models
   const corpusHash = corpusHashOf(records)
   const settings = yield* Settings
   const embeddingModel = null

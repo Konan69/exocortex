@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util"
+import * as Struct from "effect/Struct"
 import { passage, describe, scopedIdentity, find, resolve, select, walk, cited, type Filters } from "./explore.ts"
 import { sectionText } from "./source-text.ts"
 import { indexRoot, openIndex, published, type Index } from "./read-index.ts"
@@ -115,7 +116,7 @@ export async function query(command: keyof typeof queries, args: string[], sessi
   }
   const scope = select(index, filters)
   if (command === "docs")
-    return print(index.docs.filter(d => scope.has(d.id)).map(({ record, claims, entities, length, titleLength, ...d }) => d))
+    return print(index.docs.filter(d => scope.has(d.id)).map(Struct.omit(["record", "claims", "entities", "length", "titleLength"])))
   if (command === "entities") {
     const selected = v.match
       ? resolve(index, v.match, scope, v.type)

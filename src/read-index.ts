@@ -87,10 +87,10 @@ export async function buildIndex(
   const save = (name: string, data: unknown) => writeFileSync(file(name), JSON.stringify(data), { mode: 0o600 })
   const pack = Bun.file(file("records")).writer()
   let position = 0
-  const store = (value: unknown): Offset => {
+  const store = async (value: unknown): Promise<Offset> => {
     const bytes = Buffer.from(JSON.stringify(value))
     const start = position
-    pack.write(bytes)
+    await pack.write(bytes)
     position += bytes.length
     return [start, position]
   }
@@ -125,25 +125,26 @@ export async function buildIndex(
     }
     return length
   }
-  const docs: Document[] = records.map((record, i) => {
+  const docs: Document[] = []
+  for (const [i, record] of records.entries()) {
     const { content, bookmarkContext, ...source } = record.source
     const supplement = bookmarkContext?.map(sectionText).join("") ?? ""
     if (record.extraction && record.contextHash !== undefined && record.contextHash !== hash(supplement))
       throw Error("Bookmark evidence revision mismatch")
     if (hash(content) !== record.sourceHash) throw Error(`Source checksum failed: ${source.id}`)
     const titleLength = addTerms(source.title, i, 1)
-    return {
+    docs.push({
       ...source,
       titleLength,
       sourceHash: record.sourceHash,
       pending: !record.extraction,
       length: addTerms(content, i, 0),
       ...(supplement ? { contextHash: hash(supplement), contextLength: addTerms(supplement, i, 3, content.length) } : {}),
-      record: store(record),
+      record: await store(record),
       entities: [],
       claims: [],
-    }
-  })
+    })
+  }
   const byId = new Map(docs.map((doc, i) => [doc.id, i]))
   if (byId.size !== docs.length) throw Error("Duplicate document ID")
   const nodes: Node[] = entities.map(e => ({ ...e, claims: [] }))
@@ -182,31 +183,33 @@ export async function buildIndex(
       e.claims.push(i)
     }
     const length = addTerms(claim.statement, i, 2)
-    factRows.set([...store(claim), doc, length], i * 4)
+    factRows.set([...await store(claim), doc, length], i * 4)
   }
   const nodeRows = new Uint32Array(nodes.length * 2)
-  for (const [i, e] of nodes.entries()) nodeRows.set(store(e), i * 2)
-  const directoryPages = <T>(name: string, items: Iterable<[string, T]>) => {
+  for (const [i, e] of nodes.entries()) nodeRows.set(await store(e), i * 2)
+  const directoryPages = async <T>(name: string, items: Iterable<[string, T]>) => {
     const pages: Record<string, T>[] = Array.from({ length: 256 }, () => Object.create(null))
     for (const [key, value] of items) pages[page(key)]![key] = value
-    save(name, pages.map(store))
+    const offsets: Offset[] = []
+    for (const page of pages) offsets.push(await store(page))
+    save(name, offsets)
   }
   save("sources", docs)
   writeFileSync(file("entities"), nodeRows, { mode: 0o600 })
   writeFileSync(file("claims"), factRows, { mode: 0o600 })
-  directoryPages("aliases", aliases)
-  directoryPages("ids", entityIds)
-  directoryPages("claimIds", factIds)
+  await directoryPages("aliases", aliases)
+  await directoryPages("ids", entityIds)
+  await directoryPages("claimIds", factIds)
   const postings = Bun.file(file("postings")).writer()
   const dictionary: Record<string, Offset> = Object.create(null)
   let postingOffset = 0
-  const append = (key: string, values: number[]) => {
+  const append = async (key: string, values: number[]) => {
     const row = new Uint32Array(values)
-    postings.write(new Uint8Array(row.buffer))
+    await postings.write(new Uint8Array(row.buffer))
     dictionary[key] = [postingOffset, postingOffset + row.length]
     postingOffset += row.length
   }
-  for (const [term, list] of terms) append(term, list)
+  for (const [term, list] of terms) await append(term, list)
   for (const [stem, forms] of Map.groupBy(terms.keys(), rootWord)) {
     if (forms.length === 1 && forms[0] === stem) continue
     const merged: number[] = []
@@ -229,11 +232,11 @@ export async function buildIndex(
         }
       }
     }
-    append("#" + stem, merged)
+    await append("#" + stem, merged)
   }
-  for (const [stem, list] of positions) append("@" + stem, list)
+  for (const [stem, list] of positions) await append("@" + stem, list)
   await postings.end()
-  directoryPages("terms", Object.entries(dictionary))
+  await directoryPages("terms", Object.entries(dictionary))
   await pack.end()
   const { mappingVerdicts, ontology, resolution, ...counts } = generation
   const resolved = resolution && { proposed: resolution.proposed, accepted: resolution.accepted, held: resolution.held,

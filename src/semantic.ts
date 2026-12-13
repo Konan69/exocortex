@@ -23,8 +23,8 @@ function open(directory: string) {
 export function coverage(dir: string) {
   const path = published(dir, "vectors")
   if (!path) return null
-  const { keys, ...counts } = open(path).info
-  return counts
+  const { model, documents, claims } = open(path).info
+  return { model, documents, claims }
 }
 
 export async function embed(
@@ -61,7 +61,7 @@ export async function embed(
     const i = byKey.get(key)
     const vector = i === undefined ? new Float32Array(values.get(key)!) : old!.vectors.subarray(i * width, (i + 1) * width)
     if (vector.length !== width) throw Error("Missing embedding")
-    output.write(new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength))
+    await output.write(new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength))
   }
   await output.end()
   const info: Vectors = { model: RETRIEVAL.model, documents: index.docs.length, claims: index.factCount, keys }

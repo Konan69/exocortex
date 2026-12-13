@@ -7,7 +7,7 @@ import { HttpClient, HttpClientRequest } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Settings } from "./config.ts"
 
-export class HelixError extends Schema.TaggedError<HelixError>()("HelixError", {
+export class HelixError extends Schema.TaggedError<HelixError, { readonly brand: unique symbol }>()("HelixError", {
   query: Schema.String,
   /** HTTP status; absent for transport and decode failures */
   status: Schema.optional(Schema.Number),

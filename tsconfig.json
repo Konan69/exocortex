@@ -8,6 +8,41 @@
     "jsx": "react-jsx",
     "allowJs": true,
     "types": ["bun"],
+    "plugins": [{
+      "name": "@effect/language-service",
+      "overrides": [
+        { "include": ["src/cli.ts"], "options": { "allowedUnstableApis": [
+          "@effect/platform-bun/BunRuntime#runMain",
+          "effect/cli/Argument#Directory", "effect/cli/Argument#String", "effect/cli/Argument#optional",
+          "effect/cli/Command#make", "effect/cli/Command#runWith", "effect/cli/Command#withDescription", "effect/cli/Command#withSubcommands",
+          "effect/cli/Flag#Boolean", "effect/cli/Flag#File", "effect/cli/Flag#Int", "effect/cli/Flag#String", "effect/cli/Flag#optional", "effect/cli/Flag#withDefault"
+        ] } },
+        { "include": ["src/ai.ts"], "options": { "allowedUnstableApis": [
+          "@effect/ai-openrouter/OpenRouterClient#layerConfig", "@effect/ai-openrouter/OpenRouterDecisionModel#layer",
+          "@effect/ai-openrouter/OpenRouterLanguageModel#layer", "@effect/ai-openrouter/OpenRouterLanguageModel#withConfigOverride",
+          "effect/ai/AiError#AiError", "effect/ai/AiError#AuthenticationError", "effect/ai/AiError#make",
+          "effect/ai/Decision#Any", "effect/ai/Decision#Definition", "effect/ai/Decision#Outcomes",
+          "effect/ai/DecisionModel#DecisionModel", "effect/ai/LanguageModel#LanguageModel", "effect/http/FetchHttpClient#layer"
+        ] } },
+        { "include": ["src/extraction.ts"], "options": { "allowedUnstableApis": [
+          "effect/ai/Decision#classify", "effect/ai/Decision#make"
+        ] } },
+        { "include": ["src/helix.ts"], "options": { "allowedUnstableApis": [
+          "effect/http/HttpClient#HttpClient", "effect/http/HttpClientRequest#bodyText", "effect/http/HttpClientRequest#post",
+          "effect/http/HttpClientRequest#setHeaders", "effect/process/ChildProcess#make", "effect/process/ChildProcessSpawner#ChildProcessSpawner"
+        ] } },
+        { "include": ["src/live.ts"], "options": { "allowedUnstableApis": [
+          "@effect/platform-bun/BunServices#layer", "effect/http/FetchHttpClient#layer"
+        ] } },
+        { "include": ["src/stream.ts"], "options": { "allowedUnstableApis": [
+          "@effect/platform-bun/BunStdio#layer", "effect/Stdio#Stdio"
+        ] } },
+        { "include": ["scripts/rank-eval.ts"], "options": { "allowedUnstableApis": [
+          "@effect/platform-bun/BunRuntime#runMain", "@effect/platform-bun/BunServices#layer",
+          "effect/FileSystem#FileSystem", "effect/process/ChildProcess#make", "effect/process/ChildProcessSpawner#ChildProcessSpawner"
+        ] } }
+      ]
+    }],
 
     // Bundler mode
     "moduleResolution": "bundler",

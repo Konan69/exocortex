@@ -14,7 +14,7 @@ export const Usage = Schema.Struct({
 export type Usage = typeof Usage.Type
 const noUsage: Usage = { generations: 0, promptTokens: 0, completionTokens: 0, decisions: 0, decisionTokens: 0, decisionCost: 0, embedded: 0 }
 
-export class IncompleteGeneration extends Schema.TaggedError<IncompleteGeneration>()("IncompleteGeneration", { reason: Schema.String }) {}
+export class IncompleteGeneration extends Schema.TaggedError<IncompleteGeneration, { readonly brand: unique symbol }>()("IncompleteGeneration", { reason: Schema.String }) {}
 
 /** OpenRouter takes ~10 decision requests a second from here before latency climbs; starts are spaced this far apart. */
 const DECISION_GAP = "100 millis"
