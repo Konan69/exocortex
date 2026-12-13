@@ -211,13 +211,19 @@ function lexical(index: Index, query: string, scope: Set<string>, mode: string, 
     let ordinal = 0
     const ends = index.docs.flatMap(doc => [(ordinal += doc.titleLength), (ordinal += doc.length)])
     const pairs = new Set<string>()
-    const adjacent = (a: string, b: string, compound = false) => {
+    let prefixEnds = new Set<number>()
+    const phraseDocs = new Set<number>()
+    const adjacent = (a: string, b: string, at = 0) => {
+      const compound = at === 0
       const left = index.term("@" + rootWord(a))
       const right = index.term("@" + rootWord(b))
-      if (!left || !right) return
+      if (!left || !right) {
+        if (!compound) prefixEnds.clear()
+        return
+      }
       const key = left[0] + ":" + right[0]
-      if (pairs.has(key)) return
-      pairs.add(key)
+      if (compound && pairs.has(key)) return
+      const extended = new Set<number>()
       const rows: number[] = []
       let field = 0, last = -1
       for (let i = left[0], j = right[0]; i < left[1] && j < right[1]; ) {
@@ -229,6 +235,11 @@ function lexical(index: Index, query: string, scope: Set<string>, mode: string, 
         if (data[j] === next) {
           while (ends[field]! < next) field++
           if (next < ends[field]!) {
+            if (!compound && field % 2 && (at === 1 || prefixEnds.has(next - 1))) {
+              const doc = Math.floor(field / 2)
+              if (at < tokens.length - 1) extended.add(next)
+              else if (documents.has(doc)) phraseDocs.add(doc)
+            }
             if (last === field) rows[rows.length - 2]!++
             else rows.push(1 - (field % 2), Math.floor(field / 2), 1, data[i + 1]!)
             last = field
@@ -236,13 +247,27 @@ function lexical(index: Index, query: string, scope: Set<string>, mode: string, 
         }
         i += 2
       }
+      prefixEnds = extended
+      if (pairs.has(key)) return
+      pairs.add(key)
       const pairWeight = compound || matches.length ? 1 : absence.get(rootWord(a))! * absence.get(rootWord(b))!
       score(rows, compound ? "term" : "adjacent", pairWeight)
     }
-    for (let i = 1; i < tokens.length; i++) adjacent(tokens[i - 1]!, tokens[i]!)
+    for (let i = 1; i < tokens.length; i++) adjacent(tokens[i - 1]!, tokens[i]!, i)
+    const only = phraseDocs.size === 1 ? phraseDocs.values().next().value : undefined
+    if (only !== undefined) {
+      const exact = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])${RegExp.escape(query.trim())}(?![\\p{L}\\p{N}\\p{M}])`, "iu")
+      const start = index.record(only).source.content.search(exact)
+      if (start >= 0) {
+        let best = 0
+        for (const score of documents.values()) best = Math.max(best, score)
+        documents.set(only, documents.get(only)! + best)
+        locations.set(only, { start, idf: Infinity })
+      }
+    }
     for (const token of unresolved) {
       if (!/^\p{L}+$/u.test(token)) continue
-      for (let j = 1; j < token.length; j++) adjacent(token.slice(0, j), token.slice(j), true)
+      for (let j = 1; j < token.length; j++) adjacent(token.slice(0, j), token.slice(j))
     }
   }
   return { documents, statements, locations }

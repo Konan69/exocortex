@@ -9,6 +9,7 @@
     "build": "bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --bytecode --format=esm exo.ts --outfile dist/exo",
     "exo": "./dist/exo",
     "typecheck": "tsc --noEmit",
+    "lint": "effect-tsgo oxlint --type-aware exo.ts src scripts",
     "prove": "python3 scripts/prove.py"
   },
   "dependencies": {
@@ -20,8 +21,12 @@
     "stemmer": "2.0.1"
   },
   "devDependencies": {
+    "@effect/tsgo": "0.78.0",
     "@steipete/bird": "0.8.0",
     "@types/bun": "latest",
+    "oxlint": "1.96.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "ratstack": "0.1.0",
     "typescript": "^5"
   }
 }

@@ -1,0 +1,12 @@
+{
+  "plugins": ["typescript", "effecttsgo"],
+  "rules": {
+    "effecttsgo/floating-effect": "error",
+    "effecttsgo/missing-effect-error": "error",
+    "effecttsgo/missing-effect-context": "error",
+    "effecttsgo/missing-return-yield-star": "error",
+    "effecttsgo/missing-star-in-yield-effect-gen": "error",
+    "effecttsgo/return-effect-in-gen": "error",
+    "effecttsgo/unsafe-effect-type-assertion": "error"
+  }
+}

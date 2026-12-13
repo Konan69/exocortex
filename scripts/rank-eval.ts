@@ -1,7 +1,7 @@
-// Ranking quality of `exo search` against the graded gold set in fixtures/eval/gold.jsonl, run through the real CLI.
+// Ranking quality of `exo search` against the document and passage sets in fixtures/eval, run through the real CLI.
 // Grades are per document (2 about it / answers it, 1 partly useful, unlisted 0), so search runs in its default
-// one-hit-per-document view. Prints nDCG@10 (primary), recall@10 of grade-2 documents, MRR, errors, and latency.
-//   bun scripts/rank-eval.ts <label> [--baseline <label>] [--gold <file>] [-- extra exo search flags]
+// one-hit-per-document view. Prints nDCG@10 (primary), recall@10 of grade-2 documents, MRR, passage accuracy and latency.
+//   bun run build && bun scripts/rank-eval.ts <label> [--baseline <label>] [--gold <file>] [-- extra exo search flags]
 // Each run is saved to .audit/rank-eval/<label>.json; --baseline prints the per-query change against an earlier run.
 import { join } from "node:path"
 import { BunRuntime, BunServices } from "@effect/platform-bun"
@@ -16,14 +16,20 @@ const Gold = Schema.Struct({
   query: Schema.String,
   flags: Schema.Array(Schema.String),
   type: Schema.String,
+  start: Schema.optional(Schema.Int),
   relevant: Schema.Record(Schema.String, Schema.Number),
 })
 type Gold = typeof Gold.Type
-const Output = Schema.fromJsonString(Schema.Struct({ hits: Schema.Array(Schema.Struct({ documentId: Schema.String })) }))
+const Output = Schema.fromJsonString(Schema.Struct({
+  generation: Schema.String,
+  hits: Schema.Array(Schema.Struct({ documentId: Schema.String, start: Schema.optional(Schema.Int) })),
+}))
+const Excerpt = Schema.fromJsonString(Schema.Struct({ start: Schema.Int, content: Schema.String }))
 const Run = Schema.Struct({
   label: Schema.String,
+  generation: Schema.optional(Schema.String),
   at: Schema.String,
-  queries: Schema.Array(Schema.Struct({ id: Schema.String, type: Schema.String, ndcg: Schema.Number, recall: Schema.Number, rr: Schema.Number, ms: Schema.Number, ranked: Schema.Array(Schema.String), error: Schema.NullOr(Schema.String) })),
+  queries: Schema.Array(Schema.Struct({ id: Schema.String, type: Schema.String, ndcg: Schema.Number, recall: Schema.Number, rr: Schema.Number, ms: Schema.Number, ranked: Schema.Array(Schema.String), located: Schema.optional(Schema.Boolean) })),
 })
 type Run = typeof Run.Type
 
@@ -58,46 +64,59 @@ const program = Effect.gen(function*() {
   const baselineLabel = baselineAt >= 0 ? own[baselineAt + 1] : undefined
 
   const goldAt = own.indexOf("--gold")
-  const lines = (yield* fs.readFileString(goldAt >= 0 ? own[goldAt + 1]! : join(ROOT, "fixtures/eval/gold.jsonl"))).split("\n").filter((line) => line.trim())
+  const files = goldAt >= 0 ? [own[goldAt + 1]!] : ["gold", "passages"].map(name => join(ROOT, `fixtures/eval/${name}.jsonl`))
+  const inputs = yield* Effect.forEach(files, file => fs.readFileString(file))
+  const lines = inputs.join("\n").split("\n").filter(line => line.trim())
   const golds = yield* Effect.forEach(lines, (line) => Schema.decodeUnknownEffect(Schema.fromJsonString(Gold))(line))
   const scored = golds.filter((gold) => Object.keys(gold.relevant).length > 0)
 
+  const cli = (...args: string[]) => spawner.string(ChildProcess.make(join(ROOT, "dist/exo"), [...args, "--json"], { cwd: ROOT }))
   const runOne = Effect.fnUntraced(function*(gold: Gold) {
-    const started = yield* Clock.currentTimeMillis
-    const result = yield* spawner.string(ChildProcess.make("bun", [join(ROOT, "exo.ts"), "search", gold.query, ...gold.flags, ...extra, "--json", "--top", String(K)], { cwd: ROOT }))
-      .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Output)), Effect.result)
-    const ms = (yield* Clock.currentTimeMillis) - started
-    if (result._tag === "Failure") return { id: gold.id, type: gold.type, ndcg: 0, recall: 0, rr: 0, ms, ranked: [], error: String(result.failure).slice(0, 200) }
-    const ranked = result.success.hits.map((entry) => entry.documentId)
-    return { id: gold.id, type: gold.type, ...score(gold, ranked), ms, ranked, error: null }
+    const started = performance.now()
+    const stdout = yield* cli("search", gold.query, ...gold.flags, ...extra, "--top", String(K))
+    const ms = Math.round(performance.now() - started)
+    const { generation, hits } = yield* Schema.decodeUnknownEffect(Output)(stdout)
+    const ranked = hits.map(entry => entry.documentId)
+    let located = false
+    if (gold.start !== undefined) {
+      const hit = hits.find(h => gold.relevant[h.documentId] === 2)
+      if (hit?.start !== undefined) {
+        const excerpt = yield* cli("show", hit.documentId, "--at", String(hit.start), "--generation", generation)
+        const { content, start } = yield* Schema.decodeUnknownEffect(Excerpt)(excerpt)
+        const at = gold.start - start
+        located = at >= 0 && content.slice(at, at + gold.query.length) === gold.query
+      }
+    }
+    return { id: gold.id, type: gold.type, ...score(gold, ranked), ms, ranked, generation, located }
   })
   const queries = yield* Effect.forEach(scored, runOne, { concurrency: 4 })
-  const run: Run = { label, at: new Date(yield* Clock.currentTimeMillis).toISOString(), queries }
-  yield* fs.makeDirectory(join(ROOT, ".audit/rank-eval"), { recursive: true })
-  yield* fs.writeFileString(join(ROOT, `.audit/rank-eval/${label}.json`), JSON.stringify(run, null, 1))
-
+  const generation = queries[0]?.generation
+  if (!generation || queries.some(q => q.generation !== generation)) return yield* Effect.fail(new Error("Ranking requires one corpus generation"))
+  const run: Run = { label, generation, at: new Date(yield* Clock.currentTimeMillis).toISOString(), queries }
   const baseline = baselineLabel
     ? yield* fs.readFileString(join(ROOT, `.audit/rank-eval/${baselineLabel}.json`)).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Run))))
     : undefined
+  yield* fs.makeDirectory(join(ROOT, ".audit/rank-eval"), { recursive: true })
+  yield* fs.writeFileString(join(ROOT, `.audit/rank-eval/${label}.json`), JSON.stringify(run, null, 1))
   const before = new Map((baseline?.queries ?? []).map((row) => [row.id, row]))
   for (const row of queries) {
     const gold = scored.find((entry) => entry.id === row.id)!
     const was = before.get(row.id)
     const delta = was ? ` (${row.ndcg - was.ndcg >= 0 ? "+" : ""}${(row.ndcg - was.ndcg).toFixed(2)})` : ""
-    yield* Console.log(`${row.id} ${row.type.padEnd(10)} ndcg ${row.ndcg.toFixed(2)}${delta.padEnd(8)} recall ${row.recall.toFixed(2)}  rr ${row.rr.toFixed(2)}  ${row.error ? `ERROR ${row.error}` : ""} ${gold.query}`)
+    yield* Console.log(`${row.id} ${row.type.padEnd(10)} ndcg ${row.ndcg.toFixed(2)}${delta.padEnd(8)} recall ${row.recall.toFixed(2)}  rr ${row.rr.toFixed(2)}  ${gold.start !== undefined && !row.located ? "MISS" : ""} ${gold.query}`)
   }
   const types = Arr.dedupe(queries.map((row) => row.type))
   yield* Console.log("")
   for (const type of types) {
     const rows = queries.filter((row) => row.type === type)
-    yield* Console.log(`${type.padEnd(10)} n=${rows.length}  ndcg ${mean(rows.map((row) => row.ndcg)).toFixed(3)}  recall ${mean(rows.map((row) => row.recall)).toFixed(3)}`)
+    const passage = type.startsWith("passage-") ? `  right passage @1 ${rows.filter(r => r.rr === 1 && r.located).length}/${rows.length}  @10 ${rows.filter(r => r.located).length}/${rows.length}` : ""
+    yield* Console.log(`${type.padEnd(10)} n=${rows.length}  ndcg ${mean(rows.map((row) => row.ndcg)).toFixed(3)}  recall ${mean(rows.map((row) => row.recall)).toFixed(3)}${passage}`)
   }
-  const errors = queries.filter((row) => row.error).length
   const hits = Num.sumAll(queries.map((row) => row.ranked.length))
   yield* Console.log(`\n${label}: nDCG@${K} ${mean(queries.map((row) => row.ndcg)).toFixed(3)} · recall@${K} ${mean(queries.map((row) => row.recall)).toFixed(3)} · MRR ${mean(queries.map((row) => row.rr)).toFixed(3)}`
-    + `${baseline ? ` (baseline ${baseline.label}: nDCG ${mean(baseline.queries.map((row) => row.ndcg)).toFixed(3)})` : ""}`)
+    + `${baseline && before.size === queries.length && queries.every(row => before.has(row.id)) ? ` (baseline ${baseline.label}: nDCG ${mean(baseline.queries.map((row) => row.ndcg)).toFixed(3)})` : ""}`)
   yield* Console.log(`retrieval: exo search ${extra.join(" ") || "(hybrid)"}`)
-  yield* Console.log(`work: ${queries.length} queries scored (${golds.length - scored.length} with no relevant document skipped), ${hits} documents returned · errors ${errors} · median ${median(queries.map((row) => row.ms))} ms/query (CLI start included)`)
+  yield* Console.log(`work: ${queries.length} queries scored (${golds.length - scored.length} with no relevant document skipped), ${hits} documents returned · median ${median(queries.map((row) => row.ms))} ms/query (CLI start included)`)
 })
 
 program.pipe(Effect.provide(BunServices.layer), BunRuntime.runMain)

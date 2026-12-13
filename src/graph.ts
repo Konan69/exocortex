@@ -311,6 +311,14 @@ const retiredIds = (retired: ReadonlyArray<Retirement>, active: ReadonlySet<stri
   return ids
 }
 
+export class PendingReplacement extends Schema.TaggedError<PendingReplacement, { readonly brand: unique symbol }>()("PendingReplacement", {
+  documentId: Schema.String,
+}) {
+  override get message() {
+    return `Pending revision of ${this.documentId} would discard its verified extraction. Extract and verify the replacement before publishing.`
+  }
+}
+
 export const build = Effect.fn("build")(function*(records: ReadonlyArray<GenerationRecord>, ontology: Ontology, options: {
   retired?: ReadonlyArray<Retirement>
   previous?: { generation: Generation; records: ReadonlyArray<GenerationRecord> }
@@ -573,6 +581,16 @@ export const activate = Effect.fn("activate")(function*(id: string, expectedHead
   const retired = yield* checked(() => retiredIds(generation.retired ?? [], candidateIds))
   const missing = (required.rows ?? []).filter(({ documentId }) => !candidateIds.has(documentId) && !retired.has(documentId))
   if (missing.length) return yield* Effect.fail(new Error(`Activation would omit ${missing.length} existing documents, including ${missing[0]?.documentId}`))
+  if (expectedHead !== null && extracted.length !== records.length) {
+    const pending = new Set(records.filter(r => !hasExtraction(r)).map(r => r.source.id))
+    const overlaps = (required.rows ?? []).map(r => r.documentId).filter(id => pending.has(id))
+    for (const documents of Arr.chunksOf(overlaps, 64)) {
+      const prior = yield* generationRecords(expectedHead, { kinds: [], sources: [], documents })
+      if (prior.length !== documents.length) return yield* Effect.fail(new Error("Missing prior source for pending revision"))
+      const verified = prior.find(hasExtraction)
+      if (verified) return yield* new PendingReplacement({ documentId: verified.source.id })
+    }
+  }
   const settings = yield* Settings
   const root = indexRoot(settings.helixUrl,tenant())
   const before = published(root)

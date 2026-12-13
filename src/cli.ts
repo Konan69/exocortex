@@ -118,6 +118,7 @@ const bookmarksCommand = Command.make("bookmarks", {
     const old = combined.get(source.id)
     const canReplace = input.replace && enriched && (hasArticleText || !old?.source.content.includes(ARTICLE_TEXT_SECTION))
     if (!old || ((canReplace || removedQuote) && old.source.content !== source.content)) {
+      if (old && hasExtraction(old)) return yield* new Graph.PendingReplacement({ documentId: source.id })
       combined.set(source.id, pendingRecord(source))
       if (old) replaced++
       else added++
@@ -134,9 +135,7 @@ const bookmarksCommand = Command.make("bookmarks", {
     if (!source.bookmarkContext) delete updated.bookmarkContext
     if (canonicalJSON(updated) === canonicalJSON(old.source)) continue
     if (hasExtraction(old) && old.contextHash && old.contextHash !== digest(supplement(updated))) {
-      combined.set(source.id, pendingRecord(updated))
-      replaced++
-      continue
+      return yield* new Graph.PendingReplacement({ documentId: source.id })
     }
     combined.set(source.id, { ...old, source: updated })
     updatedMetadata++

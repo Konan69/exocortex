@@ -52,7 +52,7 @@ Rebalance uses the supplied corpus and writes an isolated generation. Activation
 
 The hand emitter accepts `emit <out-dir> --include-pending`. It emits checked extractions and the prepared text of outstanding documents into one run. Map that run with `exo map`. The review tool reads the checked extractions from the same run. Pending sources appear in `docs`, `show`, and text search. They add zero entities and claims. `stats` reports mapped and pending document counts.
 
-After you activate a corpus generation, run `exo bookmarks` to import the Field Theory export. The command stores new bookmarks as pending sources, imports Jev category and salience values, and retires tombstoned bookmarks. Run `bookmarks --dry-run` to see the counts before publication. Use `--replace` to replace changed text and return those bookmarks to pending.
+After you activate a corpus generation, run `exo bookmarks` to import the Field Theory export. The command stores new bookmarks as pending sources, imports Jev category and salience values, and retires tombstoned bookmarks. Run `bookmarks --dry-run` to see the counts before publication. Use `--replace` to refresh pending text. If an import would discard an existing extraction, the batch stops, including in a dry run. Extract and verify the revision before replacing it.
 
 Run `exo bookmarks --graph` to extract pending bookmarks with an article. If the model key is absent, the command prints the pending count and exits successfully. Use `--category` and `--min-salience` with `search` or `docs` to filter labeled sources.
 
@@ -72,7 +72,9 @@ knowledge.ts owns observation schemas and deterministic mapping. extraction.ts o
 
 ```sh
 bunx tsc --noEmit
+bun run lint
 python3 scripts/prove.py /path/to/everystate-source
+bun run build
 bun scripts/rank-eval.ts rebuilt --baseline baseline
 ```
 
