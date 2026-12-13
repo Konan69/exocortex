@@ -1,6 +1,6 @@
 import { matchesEvidence, sourceBlock } from "./source-text.ts"
 import type { Source } from "./knowledge.ts"
-import { categoryKey, rootWord, words, type Fact, type Index, type Node, type Document } from "./read-index.ts"
+import { canonical, categoryKey, rootWord, words, type Fact, type Index, type Node, type Document } from "./read-index.ts"
 
 export type Filters = {
   kind?: string[]
@@ -15,7 +15,6 @@ export type Filters = {
 
 export function select(index: Index, filters: Filters) {
   const categories = filters.category?.map(categoryKey)
-  const links = filters.entity ? new Set(index.resolve(filters.entity).flatMap(id => index.node(id).documents)) : undefined
   const scope = new Set<string>()
   for (const doc of index.docs) {
     if (filters.kind?.length && !filters.kind.includes(doc.kind)) continue
@@ -23,13 +22,23 @@ export function select(index: Index, filters: Filters) {
     if (filters.doc?.length && !filters.doc.includes(doc.id)) continue
     if (categories?.length && (!doc.category || !categories.includes(categoryKey(doc.category)))) continue
     if (filters.minSalience !== undefined && (doc.salience === undefined || doc.salience < filters.minSalience)) continue
-    if (!links || links.has(doc.id)) scope.add(doc.id)
+    scope.add(doc.id)
+  }
+  if (filters.entity) {
+    const links = new Set(resolve(index, filters.entity, scope).flatMap(e => e.documents))
+    for (const id of scope) if (!links.has(id)) scope.delete(id)
   }
   return scope
 }
 
+export function scopedIdentity(e: Node, scope: Set<string>) {
+  const visible = e.mentions?.filter(m => scope.has(m.documentId))
+  if (!visible?.length || visible.length === e.mentions?.length) return { name: e.name, aliases: e.aliases }
+  return { name: visible[0]!.name, aliases: [...new Set(visible.flatMap(m => [m.name, ...m.aliases]))] }
+}
+
 export function describe(index: Index, e: Node, scope: Set<string>) {
-  const { claims, documents, ...entity } = e
+  const { claims, documents, entityId, type } = e
   const outgoing = new Set<string>(),
     incoming = new Set<string>()
   for (const i of claims) {
@@ -38,7 +47,7 @@ export function describe(index: Index, e: Node, scope: Set<string>) {
     if (e.entityId === c.subject) outgoing.add(c.relation)
     if (e.entityId === c.object) incoming.add(c.relation)
   }
-  return { ...entity, documents: documents.filter(id => scope.has(id)), incoming: [...incoming], outgoing: [...outgoing] }
+  return { entityId, type, ...scopedIdentity(e, scope), documents: documents.filter(id => scope.has(id)), incoming: [...incoming], outgoing: [...outgoing] }
 }
 
 export function resolve(index: Index, name: string, scope: Set<string>, type?: string) {
@@ -46,6 +55,8 @@ export function resolve(index: Index, name: string, scope: Set<string>, type?: s
     .resolve(name)
     .map(index.node)
     .filter(e => (!type || type === e.type) && e.documents.some(id => scope.has(id)))
+    .filter(e => !e.mentions || e.entityId === name || e.mentions.some(m => scope.has(m.documentId) &&
+      (m.key === name || canonical(m.name) === canonical(name) || m.aliases.some(a => canonical(a) === canonical(name)))))
 }
 
 export function walk(index: Index, name: string, hops: number, to: string | undefined, filters: Filters) {
@@ -85,8 +96,8 @@ export function walk(index: Index, name: string, hops: number, to: string | unde
     while (via.has(path[0]!)) path.unshift(via.get(path[0]!)!.parent)
   }
   const nodes = (to ? path : [...seen.keys()]).map(id => {
-    const { entityId, name, type } = seen.get(id)!
-    return { entityId, name, type }
+    const node = seen.get(id)!
+    return { entityId: id, name: scopedIdentity(node, scope).name, type: node.type }
   })
   const claims = to ? path.slice(1).map(id => via.get(id)!.edge) : [...found.values()]
   return { entities, nodes, path: to ? path : undefined, claims, ambiguous: roots.length > 1 || targets.length > 1 }
@@ -192,7 +203,7 @@ function lexical(index: Index, query: string, scope: Set<string>, mode: string, 
   }
   if (hybrid) {
     const initials = tokens.map(t => t[0]).join("").toUpperCase()
-    if (tokens.length > 1 && matches.some(e => e.aliases.includes(initials))) {
+    if (tokens.length > 1 && matches.some(e => scopedIdentity(e, scope).aliases.includes(initials))) {
       const acronym = rootWord(initials.toLowerCase())
       const row = bounds(acronym)
       if (row && !absence.has(acronym)) score(data.subarray(...row), "alias")
@@ -262,13 +273,13 @@ export function find(index: Index, query: string, mode: string, filters: Filters
           locations: new Map<number, { start: number; idf: number }>(),
         }
       : lexical(index, query, scope, mode, matches)
-  const constrained = filters.entity && new Set(index.resolve(filters.entity).map(i => index.node(i).entityId))
+  const constrained = filters.entity && new Set(resolve(index, filters.entity, scope).map(e => e.entityId))
   const allowed = (c: Fact) =>
     scope.has(c.documentId) &&
     (!filters.relation || c.relation === filters.relation) &&
     (!constrained || constrained.has(c.subject) || (c.object && constrained.has(c.object)))
   const witnesses = new Map<number, Fact>()
-  const mentions = new Set<string>()
+  const mentions = new Map<string, number | undefined>()
   const ranked = matches
     .map(e => {
       const edges = e.claims.filter(i => allowed(index.fact(i)))
@@ -278,7 +289,10 @@ export function find(index: Index, query: string, mode: string, filters: Filters
           const doc = index.factDoc(i)
           if (!witnesses.has(doc)) witnesses.set(doc, index.fact(i))
         }
-        if (!filters.relation) for (const doc of e.documents) mentions.add(doc)
+        if (!filters.relation) {
+          for (const doc of e.documents) if (!mentions.has(doc)) mentions.set(doc, undefined)
+          for (const m of e.mentions ?? []) if (mentions.get(m.documentId) === undefined) mentions.set(m.documentId, m.start)
+        }
       }
       return { e, degree: edges.length }
     })
@@ -309,7 +323,7 @@ export function find(index: Index, query: string, mode: string, filters: Filters
             const loc = locations.get(i)
             const edge = witnesses.get(i)
             const match = mode === "graph" ? (edge ? "claim" : "mention") : loc ? "text" : "title"
-            return { ...sourceResult(index.docs[i]!, score), match, start: edge?.evidence[0]?.start ?? loc?.start, claim: edge }
+            return { ...sourceResult(index.docs[i]!, score), match, start: edge?.evidence[0]?.start ?? loc?.start ?? mentions.get(index.docs[i]!.id), claim: edge }
           })
   return { entities, entityCount: matches.length, claims, hits }
 }

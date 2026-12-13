@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util"
-import { passage, describe, find, resolve, select, walk, cited, type Filters } from "./explore.ts"
+import { passage, describe, scopedIdentity, find, resolve, select, walk, cited, type Filters } from "./explore.ts"
 import { sectionText } from "./source-text.ts"
 import { indexRoot, openIndex, published, type Index } from "./read-index.ts"
 import type { Ontology } from "./knowledge.ts"
@@ -122,14 +122,24 @@ export async function query(command: keyof typeof queries, args: string[], sessi
       : [...new Set(index.docs.filter(d => scope.has(d.id)).flatMap(d => d.entities))]
           .map(index.node)
           .filter(e => !v.type || v.type === e.type)
-    return print(selected.map(e => describe(index, e, scope)))
+    const source = (v.match || v.doc) && scope.size === 1 ? index.record(index.docs.findIndex(d => scope.has(d.id))) : undefined
+    const supported = new Set(source?.extraction ? source.verdicts.filter(v => v.verdict === "supported").map(v => v.id) : [])
+    return print(selected.map(e => {
+      const mentions = e.mentions?.filter(m => scope.has(m.documentId))
+      const rows = source?.extraction && mentions ? new Set(mentions.map(m => m.local)) : undefined
+      const sourceStatements = rows && source?.extraction?.claims.flatMap(c =>
+        (rows.has(c.subject) || (c.object.kind === "entity" && rows.has(c.object.id))) &&
+        supported.has(c.id)
+          ? [{ statement: c.statement, qualifiers: c.qualifiers, start: source.evidence[`claim:${c.id}`]![0]!.start }] : [])
+      return { ...describe(index, e, scope), mentions: mentions?.map(({ key, documentId, start }) => ({ originalId: key, documentId, start })), sourceStatements }
+    }))
   }
   if (command === "claim") {
     const id = index.claimId(text)
     if (id === undefined || !scope.has(index.docs[index.factDoc(id)]!.id)) throw Error(`No claim ${text} in scope`)
     const c = index.fact(id)
     const endpoints = [c.subject, c.object].flatMap(key =>
-      key ? resolve(index, key, scope).map(({ entityId, name, type }) => ({ entityId, name, type })) : []
+      key ? resolve(index, key, scope).map(e => ({ entityId: e.entityId, name: scopedIdentity(e, new Set([c.documentId])).name, type: e.type })) : []
     )
     return print({ generation: stats.id, ...cited(index, c), endpoints })
   }

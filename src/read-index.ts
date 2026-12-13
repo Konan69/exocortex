@@ -8,7 +8,8 @@ import { projectRoot } from "./root.ts"
 import type { Generation } from "./graph.ts"
 import type { Evidence, GenerationRecord, Source } from "./knowledge.ts"
 
-export type Entity = { entityId: string; name: string; type: string; aliases: readonly string[]; documents: readonly string[] }
+export type Mention = { key: string; local: string; documentId: string; name: string; aliases: readonly string[]; start: number }
+export type Entity = { mentions?: readonly Mention[]; entityId: string; name: string; type: string; aliases: readonly string[]; documents: readonly string[] }
 export type Fact = {
   id: string
   documentId: string
@@ -150,6 +151,7 @@ export async function buildIndex(
   if (entityIds.size !== nodes.length) throw Error("Duplicate entity ID")
   const aliases = new Map<string, number[]>()
   for (const [i, e] of nodes.entries()) {
+    for (const mention of e.mentions ?? []) entityIds.set(mention.key, i)
     for (const doc of e.documents) docs[byId.get(doc)!]!.entities.push(i)
     for (const label of new Set([e.name, ...e.aliases].map(canonical))) {
       const list = aliases.get(label) ?? []
@@ -233,9 +235,11 @@ export async function buildIndex(
   await postings.end()
   directoryPages("terms", Object.entries(dictionary))
   await pack.end()
-  const { mappingVerdicts, ontology, ...counts } = generation
+  const { mappingVerdicts, ontology, resolution, ...counts } = generation
+  const resolved = resolution && { proposed: resolution.proposed, accepted: resolution.accepted, held: resolution.held,
+    reviewed: resolution.verdicts.length, unreviewed: resolution.proposed - resolution.verdicts.length }
   save("ontology", ontology)
-  save("stats", { ...counts, ontology: ontology.name, mappingHeld: mappingVerdicts.filter(v => v.verdict !== "supported").length })
+  save("stats", { ...counts, resolution: resolved, ontology: ontology.name, mappingHeld: mappingVerdicts.filter(v => v.verdict !== "supported").length })
   return directory
 }
 

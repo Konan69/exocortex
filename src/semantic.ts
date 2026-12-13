@@ -2,7 +2,7 @@ import { writeFileSync, readFileSync, mkdtempSync } from "node:fs"
 import { join } from "node:path"
 import { RETRIEVAL } from "./ai/retrieval.ts"
 import { hash, published, publish, type Index } from "./read-index.ts"
-import { sourceResult, type Filters } from "./explore.ts"
+import { resolve, sourceResult, type Filters } from "./explore.ts"
 
 type Vectors = { model: string; keys: string[]; documents: number; claims: number }
 const width = RETRIEVAL.dimensions
@@ -96,7 +96,7 @@ export async function semantic(index: Index, request: Promise<number[][]>, scope
   const [q] = await request
   if (!q || info.documents !== index.docs.length || info.claims !== index.factCount) throw Error("Vector coverage mismatch")
   const scores = dotProducts(vectors, Float32Array.from(q), order)
-  const endpoints = filters.entity && new Set(index.resolve(filters.entity).map(i => index.node(i).entityId))
+  const endpoints = filters.entity && new Set(resolve(index, filters.entity, scope).map(e => e.entityId))
   order.sort((a, b) => scores[b]! - scores[a]!)
   const seen = new Set<number>()
   const hits = []
