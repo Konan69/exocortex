@@ -5,6 +5,7 @@ import { stream } from "./stream.ts"
 import { join } from "node:path"
 import { Console, Effect, Option } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
+import { supplement } from "./source-text.ts"
 import { ARTICLE_TEXT_SECTION, readBookmarks } from "./bookmarks.ts"
 import { Settings } from "./config.ts"
 import { Models } from "./ai.ts"
@@ -132,6 +133,11 @@ const bookmarksCommand = Command.make("bookmarks", {
     if (reviewed && source.category === undefined) delete updated.category
     if (!source.bookmarkContext) delete updated.bookmarkContext
     if (canonicalJSON(updated) === canonicalJSON(old.source)) continue
+    if (hasExtraction(old) && old.contextHash && old.contextHash !== digest(supplement(updated))) {
+      combined.set(source.id, pendingRecord(updated))
+      replaced++
+      continue
+    }
     combined.set(source.id, { ...old, source: updated })
     updatedMetadata++
   }

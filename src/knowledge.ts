@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import { Schema } from "effect"
+import { evidenceText, matchesEvidence, supplement } from "./source-text.ts"
 
 export const digest = (value: string) => createHash("sha256").update(value).digest("hex")
 export function canonicalJSON(value: unknown): string {
@@ -92,6 +93,7 @@ export const ExtractionRecord = Schema.Struct({
   source: Source,
   sourceHash: Schema.String,
   extractionVersion: Schema.String,
+  contextHash: Schema.optional(Schema.String),
   model: Schema.String,
   judgeModel: Schema.String,
   coverage: Schema.Array(Schema.Struct({ start: Schema.Int, end: Schema.Int })),
@@ -179,7 +181,10 @@ export function validateExtraction(source: Source, extraction: Extraction): void
 }
 
 export function validateRecord(record: ExtractionRecord): void {
-  validateExtraction(record.source, record.extraction)
+  const pinned = record.contextHash !== undefined
+  if (pinned && (record.source.kind !== "x_bookmark" || record.contextHash !== digest(supplement(record.source))))
+    throw new Error("Bookmark evidence revision mismatch")
+  validateExtraction(pinned ? { ...record.source, content: evidenceText(record.source) } : record.source, record.extraction)
   if (digest(record.source.content) !== record.sourceHash) throw new Error("Source checksum mismatch")
   let cursor = 0
   for (const range of record.coverage) {
@@ -192,7 +197,7 @@ export function validateRecord(record: ExtractionRecord): void {
       const spans = record.evidence[`${prefix}:${observation.id}`]
       if (!spans || spans.length !== observation.quotes.length) throw new Error("Evidence positions are missing")
       for (const [index, span] of spans.entries()) {
-        if (span.quote !== observation.quotes[index] || span.start < 0 || span.end !== span.start + span.quote.length || record.source.content.slice(span.start, span.end) !== span.quote) throw new Error("Evidence position does not match the source")
+        if (span.quote !== observation.quotes[index] || (!pinned && span.end > record.source.content.length) || !matchesEvidence(record.source, span)) throw new Error("Evidence position does not match the source")
       }
     }
   }
@@ -270,12 +275,15 @@ function validateMapping(record: ExtractionRecord, ontology: Ontology, mapping: 
   }
 }
 
+export const observationRevision = (record: ExtractionRecord) =>
+  record.contextHash ? [record.sourceHash, record.contextHash] : record.sourceHash
+
 export function entityKey(record: ExtractionRecord, entity: ExtractedEntity, type: Ontology["types"][number]): string {
   const identifiers = entity.identifiers.filter(identifier => type.identityNamespaces.includes(identifier.namespace))
   const identity = identifiers.sort((a, b) => type.identityNamespaces.indexOf(a.namespace) - type.identityNamespaces.indexOf(b.namespace))[0]
   return digest(JSON.stringify(identity
     ? [type.name, identity.namespace, identity.value]
-    : [type.name, record.source.id, record.sourceHash, entity.id]))
+    : [type.name, record.source.id, observationRevision(record), entity.id]))
 }
 
 export function comparability(before: Ontology, after: Ontology): { comparable: boolean; reasons: string[] } {

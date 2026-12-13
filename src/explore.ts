@@ -1,3 +1,5 @@
+import { matchesEvidence, sourceBlock } from "./source-text.ts"
+import type { Source } from "./knowledge.ts"
 import { categoryKey, rootWord, words, type Fact, type Index, type Node, type Document } from "./read-index.ts"
 
 export type Filters = {
@@ -111,13 +113,21 @@ export function context(content: string, at: number, through = at) {
   return { start, end, heading, content: content.slice(start, end) }
 }
 
+export function passage(source: Source, at: number, through = at) {
+  const { text, offset, section } = sourceBlock(source, at)
+  const excerpt = context(text, at - offset, through - offset)
+  if (!section) return excerpt
+  return { ...excerpt, start: offset + excerpt.start, end: offset + excerpt.end, url: section.url, heading: section.label }
+}
+
 export function cited(index: Index, fact: Fact) {
-  const { source, sourceHash } = index.record(index.factDoc(index.claimId(fact.id)!))
+  const i = index.factDoc(index.claimId(fact.id)!)
+  const { source, sourceHash } = index.record(i)
   const evidence = fact.evidence.map(e => {
-    if (source.content.slice(e.start, e.end) !== e.quote) throw Error("Evidence no longer matches the original")
-    return { ...e, context: context(source.content, e.start, e.end) }
+    if (!matchesEvidence(source, e)) throw Error("Evidence no longer matches the original")
+    return { ...e, context: passage(source, e.start, e.end) }
   })
-  return { ...fact, sourceHash, title: source.title, url: source.url, evidence }
+  return { ...fact, sourceHash, contextHash: index.docs[i]!.contextHash, title: source.title, url: source.url, evidence }
 }
 
 function lexical(index: Index, query: string, scope: Set<string>, mode: string, matches: Node[]) {

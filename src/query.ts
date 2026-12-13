@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util"
-import { context, describe, find, resolve, select, walk, cited, type Filters } from "./explore.ts"
-import { indexRoot, openIndex, published, sectionText, type Index } from "./read-index.ts"
+import { passage, describe, find, resolve, select, walk, cited, type Filters } from "./explore.ts"
+import { sectionText } from "./source-text.ts"
+import { indexRoot, openIndex, published, type Index } from "./read-index.ts"
 import type { Ontology } from "./knowledge.ts"
 import { retrieve } from "./ai/retrieval.ts"
 import { coverage, semantic } from "./semantic.ts"
@@ -110,17 +111,7 @@ export async function query(command: keyof typeof queries, args: string[], sessi
     const sections = record.source.bookmarkContext ?? []
     if (v.at === undefined) return v.json ? print(record) : `${title}\n\n${content}${sections.map(sectionText).join("")}`
     const at = number(v.at, 0, 0)
-    let start = content.length
-    for (const section of sections) {
-      const block = sectionText(section)
-      if (at >= start && at < start + block.length) {
-        const excerpt = context(block, at - start)
-        return print({ id, title, url: section.url, heading: section.label, sourceHash: record.sourceHash,
-          contextHash: index.docs[i]!.contextHash, start: start + excerpt.start, end: start + excerpt.end, content: excerpt.content })
-      }
-      start += block.length
-    }
-    return print({ id, title, url, sourceHash: record.sourceHash, ...context(content, at) })
+    return print({ id, title, url, sourceHash: record.sourceHash, contextHash: index.docs[i]!.contextHash, ...passage(record.source, at) })
   }
   const scope = select(index, filters)
   if (command === "docs")

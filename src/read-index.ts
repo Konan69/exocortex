@@ -1,3 +1,4 @@
+import { matchesEvidence, sectionText } from "./source-text.ts"
 import { stemmer } from "stemmer"
 import { createHash, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
@@ -20,8 +21,6 @@ export type Fact = {
   qualifiers: readonly string[]
 }
 type Offset = [number, number]
-export const sectionText = (part: NonNullable<Source["bookmarkContext"]>[number]) =>
-  `\n\n## ${part.label}\n${part.url}\n${part.text}`
 
 export type Document = Omit<Source, "content" | "bookmarkContext"> & {
   contextHash?: string
@@ -128,6 +127,8 @@ export async function buildIndex(
   const docs: Document[] = records.map((record, i) => {
     const { content, bookmarkContext, ...source } = record.source
     const supplement = bookmarkContext?.map(sectionText).join("") ?? ""
+    if (record.extraction && record.contextHash !== undefined && record.contextHash !== hash(supplement))
+      throw Error("Bookmark evidence revision mismatch")
     if (hash(content) !== record.sourceHash) throw Error(`Source checksum failed: ${source.id}`)
     const titleLength = addTerms(source.title, i, 1)
     return {
@@ -161,12 +162,13 @@ export async function buildIndex(
   const factRows = new Uint32Array(claims.length * 4)
   for (const [i, claim] of claims.entries()) {
     const doc = byId.get(claim.documentId)!
-    const text = records[doc]!.source.content
+    const record = records[doc]!
     if (
       !supported.has(claim.id) ||
       factIds.has(claim.id) ||
       !claim.evidence.length ||
-      claim.evidence.some(e => e.start < 0 || e.end > text.length || e.start >= e.end || text.slice(e.start, e.end) !== e.quote)
+      !record.extraction ||
+      claim.evidence.some(e => (!record.contextHash && e.end > record.source.content.length) || !matchesEvidence(record.source, e))
     )
       throw Error(`Invalid claim or evidence: ${claim.id}`)
     docs[doc]!.claims.push(i)
