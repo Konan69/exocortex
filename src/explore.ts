@@ -254,15 +254,27 @@ function lexical(index: Index, query: string, scope: Set<string>, mode: string, 
       score(rows, compound ? "term" : "adjacent", pairWeight)
     }
     for (let i = 1; i < tokens.length; i++) adjacent(tokens[i - 1]!, tokens[i]!, i)
-    const only = phraseDocs.size === 1 ? phraseDocs.values().next().value : undefined
-    if (only !== undefined) {
+    const candidateBytes = [...phraseDocs].reduce((sum, i) => {
+      const [start, end] = index.docs[i]!.record
+      return sum + end - start
+    }, 0)
+    if (phraseDocs.size === 1 || (candidateBytes > 0 && candidateBytes <= 8 * 1024 * 1024)) {
       const exact = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])${RegExp.escape(query.trim())}(?![\\p{L}\\p{N}\\p{M}])`, "iu")
-      const start = index.record(only).source.content.search(exact)
-      if (start >= 0) {
+      let unique: { doc: number; start: number } | undefined
+      for (const doc of phraseDocs) {
+        const start = index.record(doc).source.content.search(exact)
+        if (start < 0) continue
+        if (unique) {
+          unique = undefined
+          break
+        }
+        unique = { doc, start }
+      }
+      if (unique) {
         let best = 0
         for (const score of documents.values()) best = Math.max(best, score)
-        documents.set(only, documents.get(only)! + best)
-        locations.set(only, { start, idf: Infinity })
+        documents.set(unique.doc, documents.get(unique.doc)! + best)
+        locations.set(unique.doc, { start: unique.start, idf: Infinity })
       }
     }
     for (const token of unresolved) {
