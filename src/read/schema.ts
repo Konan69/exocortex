@@ -61,7 +61,7 @@ const DocumentRef = {
   url: Schema.String,
   sourceHash: Schema.String,
   pending: Schema.Boolean,
-  length: Count,
+  words: Count,
 }
 
 export const Bm25Signal = Schema.Struct({ score: Schema.Finite, rank: Rank, start: Schema.optional(Count) })
@@ -134,7 +134,7 @@ export const GrepInput = Schema.Struct({
   caseSensitive: defaulted(Schema.Boolean, false),
   includeContext: defaulted(Schema.Boolean, true),
   contextChars: defaulted(Count, 200),
-  maxPerDoc: defaulted(Rank, 5),
+  maxPerDoc: Schema.optional(Rank),
   top: defaulted(Rank, 50),
   scope: Schema.optional(Scope),
 })
@@ -166,6 +166,7 @@ export type GrepOutput = typeof GrepOutput.Type
 export const Passage = Schema.Struct({
   start: Count,
   end: Count,
+  totalLength: Count,
   heading: Schema.optional(Schema.String),
   url: Schema.optional(Schema.String),
   content: Schema.String,
@@ -189,11 +190,11 @@ const ShownSource = {
 
 export const ShowOutput = Schema.TaggedUnion({
   Source: { ...ShownSource, url: Schema.String, content: Schema.String, sections: Schema.Array(BookmarkSection) },
-  Passage: { ...ShownSource, url: Schema.String, start: Count, end: Count, heading: Schema.optional(Schema.String), content: Schema.String },
+  Passage: { ...ShownSource, url: Schema.String, start: Count, end: Count, totalLength: Count, heading: Schema.optional(Schema.String), content: Schema.String },
 })
 export type ShowOutput = typeof ShowOutput.Type
 
-export const DocsInput = Schema.Struct({ scope: Schema.optional(Scope) })
+export const DocsInput = Schema.Struct({ top: Schema.optional(Rank), scope: Schema.optional(Scope) })
 export type DocsInput = typeof DocsInput.Type
 
 export const DocSummary = Schema.Struct({
@@ -205,7 +206,13 @@ export const DocSummary = Schema.Struct({
 })
 export type DocSummary = typeof DocSummary.Type
 
-export const DocsOutput = Schema.Struct({ generation: Schema.String, documents: Schema.Array(DocSummary) })
+export const DocsOutput = Schema.Struct({
+  generation: Schema.String,
+  total: Count,
+  kinds: Schema.Record(Schema.String, Count),
+  sources: Schema.Record(Schema.String, Count),
+  documents: Schema.Array(DocSummary),
+})
 export type DocsOutput = typeof DocsOutput.Type
 
 export const EntitiesInput = Schema.Struct({

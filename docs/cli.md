@@ -37,13 +37,13 @@ All read commands accept `--generation <id>` to pin a specific revision and `--j
 
 | Command | Description |
 | --- | --- |
-| `exo grep <pattern> [--fixed] [--case-sensitive] [--no-context] [--context-chars <n>] [--max-per-doc <n>] [--top <n>]` | Find exact text or a regular expression in original sources, returning exact UTF-16 offsets for `show --at`. |
-| `exo search <words> [--mode hybrid\|text\|graph\|claims\|vector] [--top <n>] [--relation <name>] [--type <type>]` | Rank sources and claims with BM25, entity graph, and Workers AI vectors, showing raw per-signal scores (`bm25`, `cosine`, `rrf`), `length`, and explicit `semantic` status. Default mode is `hybrid`; default `--top` is `10`. |
-| `exo show <document-id> [--at <offset>] [--before <n>] [--after <n>]` | Print the complete original source document, or the passage around a UTF-16 character offset. Omitting `--before`/`--after` snaps to sentence boundaries (capped at 600/1,200 chars); passing either expands to the requested window. |
+| `exo grep <pattern> [--fixed] [--case-sensitive] [--no-context] [--context-chars <n>] [--max-per-doc <n>] [--top <n>]` | Find exact text or a regular expression in original sources, returning exact UTF-16 offsets for `show --at`. Pre-filters both literals and regexes using the inverted index and distributes `--top` round-robin across matched documents unless `--max-per-doc` is set. |
+| `exo search <words> [--mode hybrid\|text\|graph\|claims\|vector] [--top <n>] [--relation <name>] [--type <type>]` | Rank sources and claims with BM25, entity graph, and Workers AI vectors, showing raw per-signal scores (`bm25`, `cosine`, `rrf`), `words`, and explicit `semantic` status. Default mode is `hybrid`; default `--top` is `10`. |
+| `exo show <document-id> [--at <offset>] [--before <n>] [--after <n>]` | Print the complete original source document, or the passage around a UTF-16 character offset (spanning seamlessly across bookmark `sections` and reporting `totalLength`). Omitting `--before`/`--after` snaps to sentence boundaries (capped at 600/1,200 chars); passing either expands to the requested window. |
 | `exo claim <claim-id>` | Inspect one supported claim: subject and object endpoints, qualifiers, exact quotes, and surrounding source context. |
 | `exo entities [--match <name-or-id>] [--type <type>]` | List supported mapped entities or resolve an exact name, alias, or SHA-256 ID (preserving punctuation and non-Latin characters). |
 | `exo walk <entity> [--to <target>] [--hops <n>] [--relation <name>] [--type <type>]` | Traverse supported relationships from an entity or find a shortest directed path to `<target>`. Default `--hops` is `1` (or `4` with `--to`). |
-| `exo docs` | List source documents in scope (including pending documents), with character `length`. |
+| `exo docs [--top <n>]` | List source documents in scope (including pending documents) with `kinds` and `sources` facet counts and indexed `words`. |
 | `exo stats` | Print document, entity, claim, unmapped, identity resolution, and vector coverage counts for the generation. |
 | `exo ontology [--summary]` | Print the generation's ontology rules, or only type names and relation endpoint signatures with `--summary`. |
 | `exo catalog [--types \| --query <q> [--limit <n>] [--offset <n>]]` | Print the TypeScript declarations of Exo's capabilities (`--types`), or rank capabilities by intent (`--query`). |

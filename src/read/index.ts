@@ -5,7 +5,7 @@ import { RETRIEVAL } from "../ai/retrieval.ts"
 import { Settings } from "../config.ts"
 import { defined, Ontology, type GenerationRecord, type Source } from "../knowledge.ts"
 import { categoryKey, indexRoot, openIndex, published, type Document, type Fact, type Index, type Node } from "../read-index.ts"
-import { matchesEvidence, sectionText } from "../source-text.ts"
+import { matchesEvidence, sectionText, supplement } from "../source-text.ts"
 import {
   ClaimNotInScope,
   DocumentNotFound,
@@ -57,6 +57,7 @@ export interface ExoIndexService {
   readonly fields: FieldStats
   readonly vectors: Effect.Effect<VectorStore, VectorsNotEmbedded>
   readonly vocabulary: Effect.Effect<ReadonlyArray<string>>
+  readonly sources: Map<number, Source>
 }
 
 const fieldStats = (lengths: ArrayLike<number>) => {
@@ -116,6 +117,7 @@ export const openReadIndex = Effect.fn("openReadIndex")(function* (dir: string) 
     fields,
     vectors,
     vocabulary,
+    sources: new Map<number, Source>(),
   } satisfies ExoIndexService
 })
 
@@ -135,8 +137,13 @@ export class ExoIndex extends Context.Service<ExoIndex, ExoIndexService>()("exo/
   static readonly fromDirectory = (dir: string) => Layer.effect(ExoIndex, openReadIndex(dir))
 }
 
-export const readSourceContent = (index: ExoIndexService, doc: number): Source =>
-  index.raw.get<GenerationRecord>(index.docs[doc]!.record).source
+export const readSourceContent = (index: ExoIndexService, doc: number): Source => {
+  const cached = index.sources.get(doc)
+  if (cached !== undefined) return cached
+  const source = index.raw.get<GenerationRecord>(index.docs[doc]!.record).source
+  index.sources.set(doc, source)
+  return source
+}
 
 export const verifiedRecord = (index: ExoIndexService, doc: number) => Effect.sync(() => index.raw.record(doc))
 
@@ -207,18 +214,29 @@ export const boundedContext = (content: string, at: number, through = at, before
 
 export const readPassage = (source: Source, at: number, through = at, before?: number, after?: number): Option.Option<Passage> => {
   const sections = source.bookmarkContext ?? []
-  if (at < source.content.length || sections.length === 0) return boundedContext(source.content, at, through, before, after)
-  let offset = source.content.length
-  for (const section of sections) {
-    const text = sectionText(section)
-    const base = offset
-    if (at < base + text.length)
-      return boundedContext(text, at - base, through - base, before, after).pipe(
-        Option.map(excerpt => ({ ...excerpt, start: base + excerpt.start, end: base + excerpt.end, heading: section.label, url: section.url }))
-      )
-    offset += text.length
+  const full = sections.length ? source.content + supplement(source) : source.content
+  let active: { readonly label: string; readonly url: string } | undefined
+  if (at >= source.content.length) {
+    let offset = source.content.length
+    for (const section of sections) {
+      const length = sectionText(section).length
+      if (at < offset + length) {
+        active = { label: section.label, url: section.url }
+        break
+      }
+      offset += length
+    }
   }
-  return Option.none()
+  return boundedContext(full, at, through, before, after).pipe(
+    Option.map(excerpt =>
+      defined({
+        ...excerpt,
+        totalLength: full.length,
+        heading: active?.label ?? excerpt.heading,
+        url: active?.url,
+      })
+    )
+  )
 }
 
 const fold = (name: string) => name.normalize("NFC").trim().toLowerCase()
@@ -397,12 +415,21 @@ export const show = Effect.fn("ExoIndex.show")(function* (input: ShowInput) {
   return ShowOutput.cases.Passage.make({ ...shown, ...excerpt, url: url ?? source.url })
 })
 
+const facetCounts = (values: Iterable<string>) => {
+  const counts = new Map<string, number>()
+  for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1)
+  return Object.fromEntries([...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])))
+}
+
 export const docs = Effect.fn("ExoIndex.docs")(function* (input: DocsInput) {
   const index = yield* ExoIndex
   const inScope = yield* scopeOf(index, input.scope)
-  const documents = [...inScope].map(i => {
-    const doc = index.docs[i]!
-    return defined({
+  const scoped = [...inScope].map(i => index.docs[i]!)
+  const kinds = facetCounts(scoped.map(doc => doc.kind))
+  const sources = facetCounts(scoped.map(doc => doc.source))
+  const listed = input.top === undefined ? scoped : scoped.slice(0, input.top)
+  const documents = listed.map(doc =>
+    defined({
       documentId: doc.id,
       title: doc.title,
       kind: doc.kind,
@@ -410,14 +437,14 @@ export const docs = Effect.fn("ExoIndex.docs")(function* (input: DocsInput) {
       url: doc.url,
       sourceHash: doc.sourceHash,
       pending: doc.pending,
-      length: doc.length,
+      words: doc.length + (doc.contextLength ?? 0),
       provenance: doc.provenance,
       category: doc.category,
       salience: doc.salience,
       contextHash: doc.contextHash,
     })
-  })
-  return { generation: index.generation, documents } satisfies DocsOutput
+  )
+  return { generation: index.generation, total: scoped.length, kinds, sources, documents } satisfies DocsOutput
 })
 
 export const entities = Effect.fn("ExoIndex.entities")(function* (input: EntitiesInput) {

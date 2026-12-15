@@ -139,7 +139,7 @@ const CAPABILITY_COMMANDS = {
       for (const hit of out.mode === "claims" ? [] : out.hits) {
         const at = hit.signals.bm25?.start ?? hit.signals.vector?.start ?? hit.signals.entity?.start
         lines.push(
-          `${hit.title} [${hit.documentId}]${at === undefined ? "" : ` --at ${at}`}${hit.pending ? " · unmapped" : ""}\n  ${signals([
+          `${hit.title} [${hit.documentId}]${at === undefined ? "" : ` --at ${at}`} · ${hit.words}w${hit.pending ? " · unmapped" : ""}\n  ${signals([
             hit.signals.bm25 && `bm25 ${fixed(hit.signals.bm25.score, 2)} #${hit.signals.bm25.rank}`,
             hit.signals.vector && `cos ${fixed(hit.signals.vector.cosine, 3)} #${hit.signals.vector.rank} (${hit.signals.vector.match})`,
             hit.signals.entity && `entity degree ${hit.signals.entity.degree} #${hit.signals.entity.rank}`,
@@ -159,17 +159,37 @@ const CAPABILITY_COMMANDS = {
       const out = await exo.show(defined({ id, at: int(values, "at", 0), before: int(values, "before", 0), after: int(values, "after", 0) }))
       const text = ShowOutput.match(out.result, {
         Source: shown => `${shown.title}\n\n${shown.content}${shown.sections.map(sectionText).join("")}`,
-        Passage: shown => `${shown.title} [${shown.documentId}] ${shown.start}-${shown.end}${shown.heading === undefined ? "" : ` · ${shown.heading}`}\n\n${shown.content}`,
+        Passage: shown =>
+          `${shown.title} [${shown.documentId}] ${shown.start}-${shown.end} of ${shown.totalLength}${shown.heading === undefined ? "" : ` · ${shown.heading}`}\n\n${shown.content}`,
       })
       return { value: out, text }
     },
   },
   docs: {
-    usage: `docs ${SCOPE_USAGE}`,
-    description: "List documents in scope",
-    options: scopeOptions,
+    usage: `docs [--top N] ${SCOPE_USAGE}`,
+    description: "List documents in scope with kind and source counts",
+    options: { ...scopeOptions, top: one },
     text: "none",
-    run: async (exo, values) => pretty(await exo.docs(scopeOf(values))),
+    run: async (exo, values) => {
+      const out = await exo.docs(defined({ top: int(values, "top", 1), ...scopeOf(values) }))
+      const formatFacets = (counts: Readonly<Record<string, number>>) =>
+        Object.entries(counts)
+          .map(([name, count]) => `${name || "(none)"} (${count})`)
+          .join(", ")
+      const showing = out.documents.length < out.total ? ` (showing ${out.documents.length})` : ""
+      const lines = [`${out.total} documents${showing} · generation ${out.generation}`]
+      const kinds = formatFacets(out.kinds)
+      const sources = formatFacets(out.sources)
+      if (kinds) lines.push(`kinds: ${kinds}`)
+      if (sources) lines.push(`sources: ${sources}`)
+      if (out.documents.length) lines.push("")
+      for (const doc of out.documents) {
+        const meta = [doc.kind || "(none)", doc.source || "(none)", `${doc.words}w`]
+        if (doc.pending) meta.push("unmapped")
+        lines.push(`${doc.documentId}  ${doc.title}  [${meta.join(" · ")}]`)
+      }
+      return { value: out, text: lines.join("\n") }
+    },
   },
   entities: {
     usage: `entities [--match M] [--type T] ${SCOPE_USAGE}`,
