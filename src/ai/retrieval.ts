@@ -1,7 +1,10 @@
 import { readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { Schema } from "effect"
 import { projectRoot } from "../root.ts"
+
+const WorkersAiResult = Schema.Struct({ result: Schema.Struct({ data: Schema.Unknown }) })
 
 export const RETRIEVAL = { model: "@cf/qwen/qwen3-embedding-0.6b", dimensions: 1024 }
 
@@ -52,7 +55,8 @@ export async function retrieve(texts: string[], kind: "queries" | "documents"): 
     response = await request(await wranglerToken(home))
   }
   if (!response.ok) throw new Error(`Workers AI HTTP ${response.status}`)
-  const data = ((await response.json()) as { result?: { data?: unknown } })?.result?.data
+  const body = await response.json()
+  const data = Schema.is(WorkersAiResult)(body) ? body.result.data : undefined
   if (
     !Array.isArray(data) ||
     data.length !== texts.length ||

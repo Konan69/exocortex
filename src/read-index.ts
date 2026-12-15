@@ -6,7 +6,7 @@ import { basename, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { projectRoot } from "./root.ts"
 import type { Generation } from "./graph.ts"
-import type { Evidence, GenerationRecord, Source } from "./knowledge.ts"
+import { defined, type Evidence, type GenerationRecord, type Source } from "./knowledge.ts"
 
 export type Mention = { key: string; local: string; documentId: string; name: string; aliases: readonly string[]; start: number }
 export type Entity = { mentions?: readonly Mention[]; entityId: string; name: string; type: string; aliases: readonly string[]; documents: readonly string[] }
@@ -133,17 +133,18 @@ export async function buildIndex(
       throw Error("Bookmark evidence revision mismatch")
     if (hash(content) !== record.sourceHash) throw Error(`Source checksum failed: ${source.id}`)
     const titleLength = addTerms(source.title, i, 1)
-    docs.push({
+    docs.push(defined({
       ...source,
       titleLength,
       sourceHash: record.sourceHash,
       pending: !record.extraction,
       length: addTerms(content, i, 0),
-      ...(supplement ? { contextHash: hash(supplement), contextLength: addTerms(supplement, i, 3, content.length) } : {}),
+      contextHash: supplement ? hash(supplement) : undefined,
+      contextLength: supplement ? addTerms(supplement, i, 3, content.length) : undefined,
       record: await store(record),
       entities: [],
       claims: [],
-    })
+    }))
   }
   const byId = new Map(docs.map((doc, i) => [doc.id, i]))
   if (byId.size !== docs.length) throw Error("Duplicate document ID")
@@ -290,6 +291,6 @@ export function openIndex(dir: string) {
     return i === undefined ? (aliases(canonical(name)) ?? []) : [i]
   }
   let postings: Uint32Array | undefined
-  return { dir, read, docs, node, fact, factDoc, factLength, factCount: facts.length / 4, claimId, term, record, resolve, postings: () => postings ??= array("postings") }
+  return { dir, read, get, docs, node, fact, factDoc, factLength, factCount: facts.length / 4, claimId, term, record, resolve, postings: () => postings ??= array("postings") }
 }
 export type Index = ReturnType<typeof openIndex>

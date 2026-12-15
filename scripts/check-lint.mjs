@@ -17,6 +17,8 @@ const cases = {
         return { get: () => Effect.succeed(1) }
       })
     }) {}`,
+  "anti-slop(no-conditional-empty-object-spread)": "export const row = (tag?: string) => ({ id: 1, ...(tag === undefined ? {} : { tag }) })",
+  "anti-slop(require-safety-comment-for-type-assertion)": "export const port = (value: unknown) => value as number",
   clean: cleanPlant,
 }
 

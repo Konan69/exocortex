@@ -10,17 +10,17 @@ const REGEX_SYNTAX = /[\\^$.*+?()[\]{}|/]/
 
 type Anchor = "exact" | "suffix" | "prefix" | "inside"
 
-const fits: { readonly [A in Anchor]: (term: string, token: string) => boolean } = {
+const fits = {
   exact: (term, token) => term === token,
   suffix: (term, token) => term.endsWith(token),
   prefix: (term, token) => term.startsWith(token),
   inside: (term, token) => term.includes(token),
-}
+} satisfies { readonly [A in Anchor]: (term: string, token: string) => boolean }
 
-const anchors: { readonly [Start in "open" | "closed"]: { readonly [End in "open" | "closed"]: Anchor } } = {
+const anchors = {
   closed: { closed: "exact", open: "prefix" },
   open: { closed: "suffix", open: "inside" },
-}
+} satisfies { readonly [Start in "open" | "closed"]: { readonly [End in "open" | "closed"]: Anchor } }
 
 const literalTokens = (literal: string) =>
   [...literal.matchAll(WORD)].map(match => ({

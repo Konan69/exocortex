@@ -1,8 +1,21 @@
 {
-  "plugins": ["typescript", "effecttsgo"],
+  "plugins": [
+    "typescript",
+    "effecttsgo"
+  ],
   "jsPlugins": [
-    { "name": "anti-slop-effect", "specifier": "./node_modules/rat-stack/tools/oxlint/anti-slop/effect/index.ts" },
-    { "name": "rat-stack-patterns", "specifier": "./node_modules/rat-stack/scripts/oxlint-plugin-patterns.ts" }
+    {
+      "name": "anti-slop",
+      "specifier": "./node_modules/rat-stack/tools/oxlint/anti-slop/index.ts"
+    },
+    {
+      "name": "anti-slop-effect",
+      "specifier": "./node_modules/rat-stack/tools/oxlint/anti-slop/effect/index.ts"
+    },
+    {
+      "name": "rat-stack-patterns",
+      "specifier": "./node_modules/rat-stack/scripts/oxlint-plugin-patterns.ts"
+    }
   ],
   "rules": {
     "effecttsgo/floating-effect": "error",
@@ -29,6 +42,21 @@
     "anti-slop-effect/prefer-tagged-error-handling": "error",
     "anti-slop-effect/require-operation-span": "error",
     "anti-slop-effect/require-cause-when-narrowing": "error",
-    "rat-stack-patterns/effect-try-needs-catch": "error"
+    "rat-stack-patterns/effect-try-needs-catch": "error",
+    "rat-stack-patterns/tagged-error-no-message-only": "error",
+    "rat-stack-patterns/acquire-release-constructs-in-acquire-body": "error",
+    "rat-stack-patterns/no-hand-rolled-hex": "error",
+    "rat-stack-patterns/no-shared-pending-cache": "error",
+    "anti-slop/max-ternary-depth": "error",
+    "anti-slop/no-array-filter-map": "error",
+    "anti-slop/no-reduce-accumulator-copy": "error",
+    "anti-slop/no-chained-type-assertions": "error",
+    "anti-slop/no-conditional-empty-object-spread": "error",
+    "anti-slop/no-known-value-widening": "error",
+    "anti-slop/no-reflect-apply": "error",
+    "anti-slop/no-reflect-get": "error",
+    "anti-slop/no-unsafe-dictionary-type": "error",
+    "anti-slop/no-widen-then-assert": "error",
+    "anti-slop/require-safety-comment-for-type-assertion": "error"
   }
 }

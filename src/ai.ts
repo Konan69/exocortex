@@ -1,5 +1,5 @@
 import { OpenRouterClient, OpenRouterDecisionModel, OpenRouterLanguageModel } from "@effect/ai-openrouter"
-import { Config, Context, Effect, Exit, Layer, Option, Predicate, Ref, Schedule, Schema, Semaphore } from "effect"
+import { Config, Context, Effect, Exit, Layer, Option, Predicate, Record as Rec, Ref, Schedule, Schema, Semaphore } from "effect"
 import { AiError, type Decision, DecisionModel, LanguageModel } from "effect/ai"
 import { FetchHttpClient } from "effect/http"
 import { retrieve as retrieveVectors } from "./ai/retrieval.ts"
@@ -72,7 +72,7 @@ export class Models extends Context.Service<Models, {
         return yield* AiError.make({ module: "exo/Models", method, reason: new AiError.AuthenticationError({ kind: "MissingKey", description: "set OPENROUTER_API_KEY" }) })
       })
     const add = (delta: Partial<Usage>) =>
-      Ref.update(usage, (total) => ({ ...total, ...Object.fromEntries(Object.entries(delta).map(([key, value]) => [key, total[key as keyof Usage] + (value ?? 0)])) }))
+      Ref.update(usage, (total) => Rec.map(total, (value, key) => value + (delta[key] ?? 0)))
 
     const decide = <Input extends Schema.Top, Decisions extends Record<string, Decision.Any>>(
       definition: Decision.Definition<Input, Decisions>,

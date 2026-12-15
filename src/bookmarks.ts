@@ -3,7 +3,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { Effect, Option, Schema } from "effect"
 import { io } from "./extraction.ts"
-import { Bookmark, BookmarkPost, BookmarkSection, canonicalJSON, digest, type Source } from "./knowledge.ts"
+import { Bookmark, BookmarkPost, BookmarkSection, canonicalJSON, defined, digest, type Source } from "./knowledge.ts"
 
 export const ARTICLE_TEXT_SECTION = "Article text:\n"
 
@@ -102,14 +102,14 @@ export const readBookmarks = Effect.fn("readBookmarks")(function*(options: {
       article: articleText.trim().length > 200,
       enriched: extra !== undefined,
       hasArticleText: Boolean(articleText.trim()),
-      source: {
+      source: defined({
         id, kind: "x_bookmark", source: "x", url: post.url.toWellFormed(), content,
-        ...(sections.length ? { bookmarkContext: sections } : {}),
+        bookmarkContext: sections.length ? sections : undefined,
         title: title ?? `@${post.authorHandle || "unknown"}: ${post.text.trim().replace(/\s+/g, " ").slice(0, 80)}`.toWellFormed(),
-        ...(category == null ? {} : { category: category.toWellFormed() }),
-        ...(label?.signal == null ? {} : { salience: Math.max(0, Math.min(1, label.signal / 3)) }),
-        provenance: { kind: "assembled", parts },
-      },
+        category: category == null ? undefined : category.toWellFormed(),
+        salience: label?.signal == null ? undefined : Math.max(0, Math.min(1, label.signal / 3)),
+        provenance: { kind: "assembled" as const, parts },
+      }),
     })
   }
   return { rows, retired, skipped }

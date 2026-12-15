@@ -85,7 +85,7 @@ async function callReader(request: CapabilityRequest) {
       try {
         return await send()
       } catch (retry) {
-        const code = (retry as NodeJS.ErrnoException).code
+        const code = typeof retry === "object" && retry !== null && "code" in retry ? retry.code : undefined
         if (code === "ECONNREFUSED" && lstatSync(unix, { throwIfNoEntry: false })?.isSocket()) unlinkSync(unix)
         else if (code !== "ENOENT") throw retry
       }
@@ -116,5 +116,5 @@ async function callReader(request: CapabilityRequest) {
 
 export const callCapability = (name: string, input: unknown, generation?: string): Promise<unknown> =>
   Bun.isStandaloneExecutable && process.env.HELIX_URL?.startsWith("file:")
-    ? callReader({ name, input, ...(generation === undefined ? {} : { generation }) })
+    ? callReader(generation === undefined ? { name, input } : { name, input, generation })
     : callLocal(name, input, generation)

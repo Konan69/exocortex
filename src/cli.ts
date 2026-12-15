@@ -122,13 +122,14 @@ const bookmarksCommand = Command.make("bookmarks", {
       else added++
       continue
     }
-    const updated = {
-      ...old.source,
-      ...(input.replace || reviewed || source.bookmarkContext || old.source.bookmarkContext ? { title: source.title, url: source.url } : {}),
-      ...(source.bookmarkContext ? { bookmarkContext: source.bookmarkContext } : {}),
-      ...(source.category !== undefined && (reviewed || input.replace || old.source.category === undefined) ? { category: source.category } : {}),
-      ...(source.salience !== undefined && (input.replace || old.source.salience === undefined) ? { salience: source.salience } : {}),
+    const updated = { ...old.source }
+    if (input.replace || reviewed || source.bookmarkContext || old.source.bookmarkContext) {
+      updated.title = source.title
+      updated.url = source.url
     }
+    if (source.bookmarkContext) updated.bookmarkContext = source.bookmarkContext
+    if (source.category !== undefined && (reviewed || input.replace || old.source.category === undefined)) updated.category = source.category
+    if (source.salience !== undefined && (input.replace || old.source.salience === undefined)) updated.salience = source.salience
     if (reviewed && source.category === undefined) delete updated.category
     if (!source.bookmarkContext) delete updated.bookmarkContext
     if (canonicalJSON(updated) === canonicalJSON(old.source)) continue

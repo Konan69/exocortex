@@ -54,11 +54,11 @@ const fromRat = (result: RatOutcome): Effect.Effect<InvokeOutcome> => result.ok
   ? Effect.succeed(InvokeOutcome.cases.Ok.make({ value: result.value }))
   : Schema.decodeUnknownEffect(Schema.Json)(result.error).pipe(
     Effect.orDie,
-    Effect.map(error => InvokeOutcome.cases.Err.make({
-      tag: result.diagnostic?.tag ?? "CapabilityFailure",
-      error,
-      ...(result.diagnostic?.message === undefined ? {} : { message: result.diagnostic.message }),
-    })),
+    Effect.map(error => {
+      const tag = result.diagnostic?.tag ?? "CapabilityFailure"
+      const message = result.diagnostic?.message
+      return InvokeOutcome.cases.Err.make(message === undefined ? { tag, error } : { tag, error, message })
+    }),
   )
 
 export const invokerOf = Effect.fn("Surfaces.invokerOf")(function*<const Caps extends readonly AnyCapability[]>(capabilities: Caps) {
@@ -96,6 +96,7 @@ export const catalogSearch = (capabilities: readonly AnyCapability[], query: str
 }
 
 export const toolsProxy = <const Caps extends readonly AnyCapability[]>(capabilities: Caps, callTool: CallTool): ToolsProxy<Caps> =>
+  // SAFETY: the entries are one call per capability contract name plus `$codemode`, exactly the keys ToolsProxy<Caps> maps.
   Object.freeze(Object.fromEntries([
     ...capabilities.map(({ contract: { name } }) => [name, (input: unknown) => callTool(name, input)] as const),
     ["$codemode", Object.freeze({

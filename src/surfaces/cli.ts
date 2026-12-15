@@ -1,6 +1,7 @@
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util"
-import { Cause, Effect, Exit, Option, Schema } from "effect"
+import { Cause, Effect, Exit, Option, Record, Schema } from "effect"
 import { capabilities } from "../capabilities.ts"
+import { defined } from "../knowledge.ts"
 import { callCapability } from "../pool.ts"
 import { ReadErrorSchema } from "../read/errors.ts"
 import { SearchMode, SemanticStatus, ShowOutput } from "../read/schema.ts"
@@ -44,8 +45,6 @@ const finite = (values: Values, name: string) => {
   if (!value.trim() || !Number.isFinite(n)) throw Error(`--${name} expects a number, got ${JSON.stringify(value)}`)
   return n
 }
-
-const defined = <T extends object>(fields: T) => Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as T
 
 const scopeOf = (values: Values) => {
   const scope = defined({
@@ -211,19 +210,12 @@ const SURFACE_USAGE = {
 export const READ_COMMANDS = ["grep", "search", "show", "docs", "entities", "walk", "claim", "stats", "ontology", "code", "catalog", "mcp"] as const
 export type ReadCommand = (typeof READ_COMMANDS)[number]
 
-const withCommonFlags = <T extends { readonly [name: string]: { readonly usage: string; readonly description: string } }>(specs: T) =>
-  Object.fromEntries(Object.entries(specs).map(([name, { usage, description }]) => [name, { usage: `${usage} [--generation G] [--json]`, description }])) as {
-    readonly [K in keyof T]: { readonly usage: string; readonly description: string }
-  }
+const withCommonFlags = <K extends string>(specs: { readonly [C in K]: { readonly usage: string; readonly description: string } }) =>
+  Record.map(specs, ({ usage, description }) => ({ usage: `${usage} [--generation G] [--json]`, description }))
 
-const HELP: { readonly [C in ReadCommand]: { readonly usage: string; readonly description: string } } = { ...withCommonFlags(CAPABILITY_COMMANDS), ...SURFACE_USAGE }
+const HELP = { ...withCommonFlags(CAPABILITY_COMMANDS), ...SURFACE_USAGE } satisfies { readonly [C in ReadCommand]: { readonly usage: string; readonly description: string } }
 
-export const READ_USAGE: { readonly [C in ReadCommand]: string } = Object.fromEntries(
-  READ_COMMANDS.map(command => {
-    const { usage, description } = HELP[command]
-    return [command, `${usage}   ${description}`]
-  })
-) as { readonly [C in ReadCommand]: string }
+export const READ_USAGE = Record.map(HELP, ({ usage, description }) => `${usage}   ${description}`)
 
 export const isReadCommand = (command: string | undefined): command is ReadCommand => READ_COMMANDS.some(name => name === command)
 

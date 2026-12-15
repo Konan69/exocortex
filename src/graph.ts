@@ -10,7 +10,7 @@ import { Helix, type HelixError } from "./helix.ts"
 import { Models } from "./ai.ts"
 import { checked, io, judgeCandidates, readJSON, saveJSON } from "./extraction.ts"
 import { evidenceText } from "./source-text.ts"
-import { canonicalJSON, comparability, digest, entityKey, observationRevision, Evidence, ExtractedEntity, ExtractionRecord, GenerationRecord, hasExtraction, lookupName, compileOntology, Ontology, Retirement, Source, validateOntology, validateRecord, Verdict } from "./knowledge.ts"
+import { canonicalJSON, comparability, defined, digest, entityKey, observationRevision, Evidence, ExtractedEntity, ExtractionRecord, GenerationRecord, hasExtraction, lookupName, compileOntology, Ontology, Retirement, Source, validateOntology, validateRecord, Verdict } from "./knowledge.ts"
 
 export class MissingTenant extends Schema.TaggedError<MissingTenant, { readonly brand: unique symbol }>()("MissingTenant", {}) {
   override get message() {
@@ -351,7 +351,7 @@ export const build = Effect.fn("build")(function*(records: ReadonlyArray<Generat
   const previous = options.previous?.generation.mappingVersion === mappingVersion
     && canonicalJSON(options.previous.generation.ontology) === canonicalJSON(ontology) ? options.previous : undefined
   const previousRecords = new Map(previous?.records.filter(hasExtraction).map(record => [record.source.id, record]))
-  const unchanged = new Set(extracted.filter(({ source, ...observations }) => {
+  const unchanged = new Set(extracted.values().filter(({ source, ...observations }) => {
     const prior = previousRecords.get(source.id)
     if (!prior) return false
     const { source: oldSource, ...oldObservations } = prior
@@ -367,7 +367,7 @@ export const build = Effect.fn("build")(function*(records: ReadonlyArray<Generat
   const cached = resolutionSaved ? yield* readJSON(resolutionFile, Resolution.fields.verdicts) : []
   if (previous) {
     const prior = previous.generation.resolution?.verdicts ?? []
-    const attributed = new Set(extracted.filter(({ source }) => {
+    const attributed = new Set(extracted.values().filter(({ source }) => {
       const old = previousRecords.get(source.id)?.source
       return old && old.kind === source.kind && old.source === source.source
         && URL.parse(old.url)?.hostname === URL.parse(source.url)?.hostname
@@ -481,7 +481,7 @@ export const build = Effect.fn("build")(function*(records: ReadonlyArray<Generat
   mappingVerdicts.sort((a, b) => a.claimId.localeCompare(b.claimId))
   const reviewed = new Map(mappingVerdicts.map(verdict => [verdict.claimId, verdict]))
   if (reviewed.size !== projected.claims.length || mappingVerdicts.length !== projected.claims.length || projected.claims.some(claim => reviewed.get(claim.id)?.documentId !== claim.documentId)) return yield* Effect.fail(new Error("Mapping review does not cover this projection"))
-  const supported = new Set(mappingVerdicts.filter(verdict => verdict.verdict === "supported").map(verdict => verdict.claimId))
+  const supported = new Set(mappingVerdicts.values().filter(verdict => verdict.verdict === "supported").map(verdict => verdict.claimId))
   const acceptedClaims = projected.claims.filter(claim => supported.has(claim.id))
   const fingerprint = digest(canonicalJSON([corpusHash, reviewFingerprint, embeddingModel, resolutionVerdicts, mappingVerdicts, retired, "source-only-v2"]))
   const id = randomUUID()
@@ -514,12 +514,12 @@ export const build = Effect.fn("build")(function*(records: ReadonlyArray<Generat
   yield* writeRows("source", records, (batch, record, index) => {
     const { id: documentId, title, kind, source, url } = record.source
     const category = categories.get(documentId)
-    return batch.varAs(`source_${index}`, g().addN("KnowledgeSource", {
+    return batch.varAs(`source_${index}`, g().addN("KnowledgeSource", defined({
       key: `${scope}:${documentId}`, scope, tenant_id: tenantId, documentId, title, kind, source, url,
       sourceHash: record.sourceHash, payload: JSON.stringify(record),
-      ...(category === undefined ? {} : { category }),
-      ...(record.source.salience === undefined ? {} : { salience: record.source.salience }),
-    }))
+      category,
+      salience: record.source.salience,
+    })))
   })
   const entities = [...projected.entities.values()]
   yield* writeRows("entity", entities, (batch, entity, index) => batch.varAs(`entity_${index}`, g().addN("KnowledgeEntity", {

@@ -16,7 +16,7 @@ import {
 } from "./schema.ts"
 
 export const BM25 = { k1: 1.2, b: 0.75 } as const
-export const FIELD_WEIGHT: { readonly [F in PostingField]: number } = { body: 1, title: 1, context: 0.75, claim: 1 }
+export const FIELD_WEIGHT = { body: 1, title: 1, context: 0.75, claim: 1 } satisfies { readonly [F in PostingField]: number }
 export const RRF_K = 60
 
 export type Embed = (text: string) => Effect.Effect<ReadonlyArray<number>, RetrievalUnavailable>
@@ -75,12 +75,12 @@ type Located = { score: number; start?: number; best: number }
 
 const bm25 = (index: ExoIndexService, query: string, withClaims: boolean, inScope: ReadonlySet<number>, allowedClaim: (claim: number) => boolean) => {
   const postings = index.raw.postings()
-  const lengthOf: { readonly [F in PostingField]: (row: number) => number } = {
+  const lengthOf = {
     body: row => index.docs[row]!.length,
     title: row => index.docs[row]!.titleLength,
     claim: row => index.raw.factLength(row),
     context: row => index.docs[row]!.contextLength ?? 0,
-  }
+  } satisfies { readonly [F in PostingField]: (row: number) => number }
   const documents = new Map<number, Located>()
   const claims = new Map<number, number>()
   for (const stem of new Set(words(query).map(rootWord))) {
@@ -243,7 +243,7 @@ type ModePlan = {
 
 const topOf = (list: Option.Option<Ranking>, top: number) => Option.match(list, { onNone: () => [], onSome: ranked => ranked.top(top) })
 
-const PLANS: { readonly [M in SearchMode]: ModePlan } = {
+const PLANS = {
   hybrid: {
     bm25: true,
     graph: true,
@@ -276,7 +276,7 @@ const PLANS: { readonly [M in SearchMode]: ModePlan } = {
       return { hits: [...new Set(claims.map(factDoc))], claims }
     },
   },
-}
+} satisfies { readonly [M in SearchMode]: ModePlan }
 
 const hitFor = (index: ExoIndexService, doc: number, r: Results, plan: ModePlan): SearchHit => {
   const located = plan.bm25 ? r.bm25Documents.located.get(doc) : undefined

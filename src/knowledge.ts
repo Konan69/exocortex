@@ -8,6 +8,9 @@ export function canonicalJSON(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJSON).join(",")}]`
   return `{${Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => `${JSON.stringify(key)}:${canonicalJSON(item)}`).join(",")}}`
 }
+type Defined<T> = { [K in keyof T as undefined extends T[K] ? never : K]: T[K] } & { [K in keyof T as undefined extends T[K] ? K : never]?: Exclude<T[K], undefined> }
+// SAFETY: every caller passes a plain object literal, and the filter drops exactly the keys whose value is undefined, which Defined<T> types as optional and never undefined.
+export const defined = <T extends object>(fields: T) => Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as { [K in keyof Defined<T>]: Defined<T>[K] }
 export const lookupName = (name: string) => name.normalize("NFC").trim().toLocaleLowerCase()
 
 export const BookmarkPost = Schema.Struct({
@@ -230,10 +233,11 @@ const RuleMatch = Schema.TaggedUnion({
   Unmatched: {},
 })
 type RuleMatch = typeof RuleMatch.Type
-const ruleMatch = (supported: boolean, matches: ReadonlyArray<{ readonly name: string }>): RuleMatch =>
-  !supported ? RuleMatch.cases.Unsupported.make({})
-    : matches.length === 1 ? RuleMatch.cases.Matched.make({ name: matches[0]!.name })
-    : matches.length ? RuleMatch.cases.Ambiguous.make({}) : RuleMatch.cases.Unmatched.make({})
+const ruleMatch = (supported: boolean, matches: ReadonlyArray<{ readonly name: string }>): RuleMatch => {
+  if (!supported) return RuleMatch.cases.Unsupported.make({})
+  if (matches.length === 1) return RuleMatch.cases.Matched.make({ name: matches[0]!.name })
+  return matches.length ? RuleMatch.cases.Ambiguous.make({}) : RuleMatch.cases.Unmatched.make({})
+}
 
 export function compileOntology(ontology: Ontology) {
   validateOntology(ontology)
@@ -310,7 +314,7 @@ export function entityKey(record: ExtractionRecord, entity: ExtractedEntity, typ
     : [type.name, record.source.id, observationRevision(record), entity.id]))
 }
 
-export function comparability(before: Ontology, after: Ontology): { comparable: boolean; reasons: string[] } {
+export function comparability(before: Ontology, after: Ontology) {
   const reasons: string[] = []
   for (const old of before.types) {
     const next = after.types.find(type => type.name === old.name)
