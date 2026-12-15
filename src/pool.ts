@@ -1,7 +1,7 @@
 import { closeSync, openSync, lstatSync, mkdirSync, statSync, unlinkSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
-import { Effect, Logger, Schema } from "effect"
+import { Effect, Logger, Option, Schema } from "effect"
 import { wireFailureSchema } from "rat-stack/packages/capability/src/wire-failure.ts"
 import { capabilities, readLayer } from "./capabilities.ts"
 import { ReadErrorSchema } from "./read/errors.ts"
@@ -16,8 +16,11 @@ const RequestText = Schema.fromJsonString(CapabilityRequest)
 const OutcomeText = Schema.fromJsonString(InvokeOutcome)
 const encodeReadError = Schema.encodeUnknownEffect(wireFailureSchema(ReadErrorSchema))
 
+const decodeReadError = Schema.decodeUnknownOption(ReadErrorSchema)
+const describeReadError = (detail: Schema.Json) => Option.match(decodeReadError(detail), { onNone: () => undefined, onSome: error => error.message })
+
 const openInvoker = (generation: string | undefined) =>
-  invokerOf(capabilities).pipe(
+  invokerOf(capabilities, describeReadError).pipe(
     Effect.provide(readLayer(generation)),
     Effect.provideService(Logger.LogToStderr, true),
     Effect.catch(error =>
@@ -72,23 +75,24 @@ export function reader() {
   process.send!(true)
 }
 
-async function callReader(request: CapabilityRequest) {
-  const unix = endpoint()
-  const body = await Effect.runPromise(Schema.encodeEffect(RequestText)(request))
-  const send = () => fetch("http://localhost/", { unix, method: "POST", body })
-  const res = await send().catch(async cause => {
-    if (cause.code !== "ENOENT" && cause.code !== "ECONNREFUSED") throw cause
-    // Serialize only cold starts. flock holds the directory descriptor until close, even across concurrent CLI invocations.
+const codeOf = (value: unknown) => (typeof value === "object" && value !== null && "code" in value ? value.code : undefined)
+
+let starting: Promise<void> | undefined
+
+async function ensureReader(unix: string) {
+  if (starting !== undefined) return starting
+  const start = (async () => {
     const fd = openSync(dirname(unix), "r")
     try {
-      if (!Bun.spawnSync(["/usr/bin/flock", "-x", "0"], { stdin: fd }).success) throw Error("Cannot coordinate Exo startup")
-      try {
-        return await send()
-      } catch (retry) {
-        const code = typeof retry === "object" && retry !== null && "code" in retry ? retry.code : undefined
+      const lock = Bun.spawn(["/usr/bin/flock", "-x", "0"], { stdin: fd, stdout: "ignore", stderr: "ignore" })
+      if ((await lock.exited) !== 0) throw Error("Cannot coordinate Exo startup")
+      const alive = await fetch("http://localhost/", { unix, method: "POST", body: "{}" }).then(() => true, (cause: unknown) => {
+        const code = codeOf(cause)
         if (code === "ECONNREFUSED" && lstatSync(unix, { throwIfNoEntry: false })?.isSocket()) unlinkSync(unix)
-        else if (code !== "ENOENT") throw retry
-      }
+        else if (code !== "ENOENT") throw cause
+        return false
+      })
+      if (alive) return
       const ready = Promise.withResolvers<void>()
       const { HOME, PATH, EXO_TENANT, HELIX_URL, EXO_CF_ACCOUNT_ID, HELIXDB_EMBEDDED_NODE_PACKAGE } = process.env
       const child = Bun.spawn([process.execPath, "reader"], {
@@ -104,10 +108,27 @@ async function callReader(request: CapabilityRequest) {
       await ready.promise
       child.disconnect()
       child.unref()
-      return send()
     } finally {
       closeSync(fd)
     }
+  })()
+  starting = start
+  try {
+    await start
+  } finally {
+    if (starting === start) starting = undefined
+  }
+}
+
+async function callReader(request: CapabilityRequest) {
+  const unix = endpoint()
+  const body = await Effect.runPromise(Schema.encodeEffect(RequestText)(request))
+  const send = () => fetch("http://localhost/", { unix, method: "POST", body })
+  const res = await send().catch(async cause => {
+    const code = codeOf(cause)
+    if (code !== "ENOENT" && code !== "ECONNREFUSED") throw cause
+    await ensureReader(unix)
+    return send()
   })
   const text = await res.text()
   if (!res.ok) throw Error(text)

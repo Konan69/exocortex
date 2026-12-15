@@ -167,7 +167,10 @@ export const capabilities = [grep, search, show, docs, entities, walk, claim, st
 export type ExoCapabilityName = NameOf<(typeof capabilities)[number]>
 
 const prepared = (generation: string | undefined) =>
-  Effect.promise(() => import("./cli.ts").then(cli => cli.prepareRead(generation))).pipe(Effect.flatMap(Read.openReadIndex))
+  Effect.tryPromise({
+    try: () => import("./cli.ts").then(cli => cli.prepareRead(generation)),
+    catch: () => new IndexNotPublished(generation === undefined ? {} : { generation }),
+  }).pipe(Effect.flatMap(Read.openReadIndex))
 
 const index = (generation: string | undefined) =>
   Read.locateIndex(generation).pipe(Effect.catchTag("IndexNotPublished", () => prepared(generation)))

@@ -50,18 +50,21 @@ export const toJson = (value: unknown) =>
     Effect.flatMap(Schema.decodeUnknownEffect(JsonText)),
   )
 
-const fromRat = (result: RatOutcome): Effect.Effect<InvokeOutcome> => result.ok
+const fromRat = (result: RatOutcome, describeError?: (detail: Schema.Json) => string | undefined): Effect.Effect<InvokeOutcome> => result.ok
   ? Effect.succeed(InvokeOutcome.cases.Ok.make({ value: result.value }))
   : Schema.decodeUnknownEffect(Schema.Json)(result.error).pipe(
     Effect.orDie,
     Effect.map(error => {
       const tag = result.diagnostic?.tag ?? "CapabilityFailure"
-      const message = result.diagnostic?.message
+      const message = describeError?.(error) ?? result.diagnostic?.message
       return InvokeOutcome.cases.Err.make(message === undefined ? { tag, error } : { tag, error, message })
     }),
   )
 
-export const invokerOf = Effect.fn("Surfaces.invokerOf")(function*<const Caps extends readonly AnyCapability[]>(capabilities: Caps) {
+export const invokerOf = Effect.fn("Surfaces.invokerOf")(function*<const Caps extends readonly AnyCapability[]>(
+  capabilities: Caps,
+  describeError?: (detail: Schema.Json) => string | undefined,
+) {
   const invoke = yield* invokerFor(capabilities)
   const run = Effect.runPromiseWith(yield* Effect.context<never>())
   const outcome = (name: string, input: unknown) =>
@@ -70,7 +73,7 @@ export const invokerOf = Effect.fn("Surfaces.invokerOf")(function*<const Caps ex
         onFailure: () => Effect.succeed(invokeFailure("InvalidInput", "Capability input is not JSON")),
         onSuccess: json => invoke(name, json),
       }),
-      Effect.flatMap(fromRat),
+      Effect.flatMap(result => fromRat(result, describeError)),
     )
   const callTool: CallTool = (name, input) => run(outcome(name, input)).then(settle)
   return callTool

@@ -38,9 +38,9 @@ const execute = (capabilities: readonly AnyCapability[]) =>
     parameters: Schema.Struct({ code: Schema.String }),
     success: ExecuteResult,
     failure: Schema.toEncoded(CodeModeError),
-  }).annotate(Tool.Readonly, capabilities.every(({ contract }) => contract.annotations.readOnly))
-    .annotate(Tool.Destructive, capabilities.some(({ contract }) => contract.annotations.destructive))
-    .annotate(Tool.OpenWorld, capabilities.some(({ contract }) => contract.annotations.openWorld))
+  }).annotate(Tool.Readonly, false)
+    .annotate(Tool.Destructive, true)
+    .annotate(Tool.OpenWorld, true)
 
 const catalog = Tool.make("catalog", {
   description: "Without `query`, return the TypeScript declarations of the `tools` object `execute` programs call. With `query`, rank capabilities by intent and return each match's signature; page with `offset: next.offset`.",

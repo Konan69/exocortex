@@ -12,11 +12,9 @@ import { checked, io, judgeCandidates, readJSON, saveJSON } from "./extraction.t
 import { evidenceText } from "./source-text.ts"
 import { canonicalJSON, comparability, defined, digest, entityKey, observationRevision, Evidence, ExtractedEntity, ExtractionRecord, GenerationRecord, hasExtraction, lookupName, compileOntology, Ontology, Retirement, Source, validateOntology, validateRecord, Verdict } from "./knowledge.ts"
 
-export class MissingTenant extends Schema.TaggedError<MissingTenant, { readonly brand: unique symbol }>()("MissingTenant", {}) {
-  override get message() {
-    return "EXO_TENANT is required. Fix: set EXO_TENANT to the tenant whose corpus this command reads or writes"
-  }
-}
+import { MissingTenant } from "./read/errors.ts"
+
+export { MissingTenant }
 export const tenant = Effect.gen(function*() {
   const settings = yield* Settings
   return yield* Option.match(settings.tenant, { onNone: () => Effect.fail(new MissingTenant()), onSome: Effect.succeed })

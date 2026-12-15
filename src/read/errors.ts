@@ -13,7 +13,7 @@ export class IndexNotPublished extends Schema.TaggedError<IndexNotPublished, { r
 }) {
   override get message() {
     const which = this.generation === undefined ? "the active generation" : `generation ${this.generation}`
-    return `No read index is published for ${which}. Fix: run exo build, or pass a generation that was published`
+    return `No read index is published for ${which}. Fix: run exo ingest or exo activate, or pass a generation that was published`
   }
 }
 
