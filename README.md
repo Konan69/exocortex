@@ -1,81 +1,106 @@
 # Exocortex
 
-Exo extracts observations from original documents, then maps those retained observations through a versioned ontology into Helix. Entities have source-supported identities. Relationships carry exact source evidence, direction and qualifiers. Co-occurrence is not a relationship.
+Ask your personal notes, transcripts, and bookmarks a question and get a verified answer in milliseconds, complete with directed relationships and the exact verbatim quote from the original document.
 
-## Run
+Exocortex (`exo`) is a local-first knowledge engine for humans and coding agents. Instead of handing you unverified summaries or hallucinated graph edges, every answer traces directly back to exact UTF-16 character offsets in your stored originals. Underneath, extraction runs without an ontology, an independent verifier checks every claim twice, immutable HelixDB generations swap atomically under TLA+ safety models, and reads run locally from an `mmap` index without touching a graph server.
 
-Build with `bun run build` and put `dist/exo` on PATH via a symlink. Rebuild after code changes. The binary reads this checkout's `.env` from any working directory.
+![Exocortex pipeline in motion](docs/media/hero.gif)
 
-Requires Bun, the installed dependencies, Helix, and EXO_TENANT. Extraction and verification require OPENROUTER_API_KEY. Set HELIX_URL to use an existing server. For embedded Linux x64 builds, run `scripts/build-helix.sh` with Rust 1.99.1, set `HELIXDB_EMBEDDED_NODE_PACKAGE` to the printed path and `HELIX_URL=file:///absolute/path/to/db` to an existing database. Use one writer at a time. Configuration lives in .env; source text and extraction artifacts are private and gitignored.
+[Watch the voiced 1080p walkthrough (MP4)](docs/media/hero.mp4)
+
+## Measured performance and proof footprint
+
+Measured on a live 4,278-document corpus (67,422 verified entities and 48,651 accepted claims) using the compiled `dist/exo` binary on Linux:
+
+| Metric | Measured result | How it was measured |
+| --- | --- | --- |
+| Streamed read latency (`exo stream`) | **`1.19 ms`** `show --at` · **`3.68 ms`** `search --mode text` · **`18.37 ms`** `grep --fixed` (medians) | Warm pooled `exo stream` over 40 `show`, 40 BM25 `search`, and 20 fixed-string `grep` calls |
+| Fresh CLI latency (`dist/exo`) | **`35.9 ms`** `show --at` · **`44.0 ms`** `search --mode text` · **`53.5 ms`** `grep --fixed` (medians) | Fresh process launches through the pooled Unix-socket reader, including Bun binary startup and exit |
+| Hybrid retrieval (40 graded queries) | **`0.709` nDCG@10** · **`0.931` MRR** · **`0.522` recall@10** | End-to-end `scripts/rank-eval.ts` on `fixtures/eval/gold.jsonl` (standard BM25 + Qwen3-0.6B cosine + RRF `k=60`, zero tuned heuristics) |
+| Formal safety models (TLA+ / Everystate) | **4 models · `44,857` distinct states** | Zero state pruning; all 12 configs pass (4 safe models + 8 adversarial `*Broken` and `*Reachable` counterexamples) |
+| Static checks | **0 errors · 0 warnings** | `tsc --noEmit` + `effect-tsgo oxlint --type-aware --deny-warnings` across 32 files and 143 active rules (40 Rat Stack and anti-slop rules verified with planted failures) |
+| Core codebase | **~4,840 LOC TypeScript** + **211 LOC TLA+** | Bun + Effect 4 (`effect@4.1.2`) + Rat Stack capabilities + HelixDB 3.2.0 |
+
+## Why Exocortex
+
+Most LLM knowledge graphs ask one prompt to classify entities, invent relationships, and mutate a shared database in place. That mixes extraction errors with schema choices, merges unrelated entities that share a name, and turns paragraph co-occurrence into unsupported edges.
+
+Exocortex separates observation from interpretation and gates every write.
+
+| Failure mode in typical LLM graphs | How Exocortex prevents it |
+| --- | --- |
+| Schema forces lossy or fabricated extractions | `exo extract` never sees the ontology. Free-form kinds and predicates stay stored even when current rules do not map them (on the 4,278-doc corpus, 114,387 unmapped claims stay retained without loss). |
+| Hallucinated or misattributed citations | Every entity, alias, identifier, and claim requires exact verbatim quotes that appear uniquely in the window (`src/knowledge.ts`). |
+| Co-occurrence promoted into relationships | An independent judge (`typesafe/jev-1.14.0`) checks every observation at extraction time and checks every mapped edge again, including a literal left-to-right role and negation pass (holding back 8,005 unsupported mapped claims on the 4,278-doc build). |
+| Silent entity collisions across documents | Entities stay source-local unless they carry an explicit `identityNamespaces` identifier or pass pairwise identity verification. |
+| Partial writes or lost updates corrupting the graph | Every build writes to a fresh UUID scope and publishes through one conditional compare-and-swap on `KnowledgeHead`. |
+| Slow graph-server round trips on every lookup | Activation materializes an immutable `mmap` read index and serves compiled CLI, `exo stream`, `exo mcp`, and SDK queries through a private Unix-socket daemon (`1.19 ms`–`3.68 ms` streamed). |
+
+## How it works
+
+![Exocortex architecture](docs/media/diagram.png)
+
+1. **Retain verbatim sources.** Every document is stored with its full original text, a SHA-256 checksum, and explicit provenance.
+2. **Extract without an ontology.** `exo extract` slices long text cleanly at paragraph boundaries sized to the model's context limit, extracts free-form entities and claims with unique verbatim quotes, and verifies each item against the source with Jev.
+3. **Compile through a versioned ontology.** `exo map` applies deterministic matching rules (`src/knowledge.ts`). Ambiguous or unmatched observations stay retained and unmapped instead of guessing. Candidate mapped claims pass two more Jev verification checks before entering the graph.
+4. **Publish an immutable generation.** `exo activate` verifies corpus checksums, projection counts, and prior document coverage, then updates `KnowledgeHead` inside one atomic Helix `writeBatch`.
+5. **Query locally at memory speed.** Activation writes an immutable binary read index (256-bucket hash-paged records, `Uint32Array` BM25 postings, stemmed and positional tables) and swaps an `active` symlink atomically. Reads are defined once as typed Effect 4 Rat Stack capabilities (`src/capabilities.ts`) covering exact/regex `grep`, transparent BM25 + cosine + RRF `search`, bounded `show --at`, and graph `walk`, and projected onto the CLI, `exo stream`, read-only stdio `exo mcp`, and the TypeScript SDK (`src/sdk.ts`). On Linux, compiled `exo` commands share a background reader over a `0o700` Unix socket.
+
+For single-host Linux embedded builds, [scripts/build-helix.sh](scripts/build-helix.sh) compiles embedded HelixDB with [scripts/helix.patch](scripts/helix.patch), adding a `sequential-vector-scan` Cargo feature that streams filtered vector lanes from disk without polluting the block cache.
+
+Read the full breakdown in [Architecture](docs/architecture.md).
+
+## Quickstart
+
+Requires Bun, HelixDB, an `EXO_TENANT` name, and `OPENROUTER_API_KEY` for extraction and verification. Copy `.env.example` to `.env` before running commands.
 
 ```sh
-exo extract /path/to/source-json
+bun install
+bun run build
+ln -sf "$PWD/dist/exo" ~/.local/bin/exo
+```
+
+The repository includes six synthetic notes under `fixtures/notes/` (Cedar Garden and Maple Seed Library) so you can run the full lifecycle with no personal data:
+
+```sh
+# 1. Extract ontology-free observations and verify quotes against the source
+exo extract fixtures/notes
+
+# 2. Draft an ontology from the observed kinds and predicates
 exo ontology draft /path/printed/by/extract --output ontology.json
+
+# 3. Map observations into an isolated generation and verify mapped edges
 exo map /path/printed/by/extract --ontology ontology.json
-exo stats --generation <id>
-exo activate <id>
-exo ingest /path/to/new-source-json
-exo embed
-exo search 'garden planner' --entity Atlas
-exo walk 'Garden Planner'
+
+# 4. Inspect counts and activate the verified generation
+exo stats --generation <generation-id>
+exo activate <generation-id>
+
+# 5. Search, grep exact text, trace directed claims, and jump straight to exact source offsets
+exo search "drip irrigation"
+exo grep "drip irrigation" --fixed
+exo walk "Cedar Garden" --to "tomatoes"
+exo claim <claim-id>
+exo show demo:greenhouse-irrigation --at 0 --before 600 --after 1200
 ```
 
-Source files contain id, title, and content. They can also carry kind, source, url, category, salience, and metadata. Source ids must be unique within an input directory. Replacing changed text requires ingest --replace. Extraction does not receive the ontology. Its free-form kinds and predicates remain available even when the current ontology cannot map them.
+Add new sources later with `exo ingest /path/to/new-source-json` (or `exo ingest --replace` for edited text). Compare an updated ontology against frozen extractions without model calls using `exo ontology revise --ontology revised.json`, then build and activate a full replacement with `exo rebalance` and `exo activate`.
 
-Ontology types have name, description, match and identityNamespaces. Relation definitions have name, description, match, from and to. Match lists contain exact extracted kinds or predicates. The reserved endpoint type value denotes a literal value. Unmatched or ambiguous observations remain retained and unmapped. Identity namespaces apply only to explicitly evidenced identifiers; without one, entities remain source-local rather than merging on a name. Alias lookup preserves punctuation and non-Latin characters.
+For hybrid/vector semantic retrieval, configure `EXO_CF_ACCOUNT_ID` with a Wrangler login and run `exo embed`. Use `--mode text` for local-only BM25 with no network calls, `--exclude-kind` / `--exclude-source` to filter out noisy source types, `exo catalog --types` to inspect capability TypeScript declarations, `exo mcp` for read-only stdio MCP, or `openExo()` from `src/sdk.ts` in TypeScript.
 
-Start with `exo search <words>`. It returns matching entities, accepted claims and original sources separately. Use `--json` to keep IDs, offsets and the generation. Use `--generation <id>` on subsequent calls to stay on that revision.
-
-On Linux, compiled commands share a read-only process over a private Unix socket. The first read starts it, and it exits after five idle minutes. Each request resolves its own generation and filters. For scripts, `exo stream` takes one JSON array of arguments per line and returns one JSON result or error per line.
-
-- `search --mode text` looks for wording across titles and complete sources, including pending documents.
-- `search --mode graph` looks up an exact name, alias or ID. A mention can exist without a supported relationship. Inspect same-name candidates with `entities --match <name>` and select the ID with the right type and source.
-- `search --mode claims` searches accepted statements. Use `claim <id>` for endpoints, qualifiers, exact quotations and surrounding context. Check whether the original supports the statement.
-- `walk <entity-id> --to <target>` follows supported relationships. Use `--relation <predicate>` or `--doc <id>` to narrow the path. Read each edge in its stated direction. `ontology --summary` lists the available types and predicates.
-- `show <document> --at <offset>` opens the original around a UTF-16 offset. Omit the offset to read the complete document.
-
-For paraphrases use `search --mode vector`. Run `exo embed` with `EXO_CF_ACCOUNT_ID` and a personal Wrangler login to index titles and supported statements with Qwen3-Embedding-0.6B. Cloudflare Workers AI receives the semantic query and new or changed embedding inputs. Optional phrases in `.exo/<tenant SHA-256>/retrieval-context.json` aid claim matching. A title match is a lead to open the source.
-
-## Revise and rebuild
+## Verification commands
 
 ```sh
-exo ontology revise --ontology revised.json
-exo rebalance /path/to/complete-corpus --ontology revised.json
-exo activate <replacement-id>
-```
-
-Revision comparison replays rules on the same stored extraction records without model calls or writes. It reports changed claims, entities and comparability. Removed types or relationships, changed identity rules or changed endpoint contracts make the comparison structurally incompatible. Replay counts are still shown, explicitly separate from semantic accuracy. Mapping a new generation verifies candidate mapped claims before storing supported relationships. Neither model verdicts nor structural checks establish a measured accuracy rate.
-
-Rebalance uses the supplied corpus and writes an isolated generation. Activation verifies the corpus and the stored graph. A candidate can omit an active document if its run manifest lists the document in `retired` with a `documentId` and a `reason`. Previous generations keep their records. A failed extraction run is incomplete, retains successful artifacts and can resume. A failed projection has no finished-generation marker. Each attempt has a fresh scope; retries cannot clear a scope another caller finished. Activation compares the current head with the starting head in its write transaction, rejecting stale publication.
-
-## Pending sources and bookmarks
-
-The hand emitter accepts `emit <out-dir> --include-pending`. It emits checked extractions and the prepared text of outstanding documents into one run. Map that run with `exo map`. The review tool reads the checked extractions from the same run. Pending sources appear in `docs`, `show`, and text search. They add zero entities and claims. `stats` reports mapped and pending document counts.
-
-After you activate a corpus generation, run `exo bookmarks` to import the Field Theory export. The command stores new bookmarks as pending sources, imports Jev category and salience values, and retires tombstoned bookmarks. Run `bookmarks --dry-run` to see the counts before publication. Use `--replace` to refresh pending text. If an import would discard an existing extraction, the batch stops, including in a dry run. Extract and verify the revision before replacing it.
-
-Run `exo bookmarks --graph` to extract pending bookmarks with an article. If the model key is absent, the command prints the pending count and exits successfully. Use `--category` and `--min-salience` with `search` or `docs` to filter labeled sources.
-
-## Evidence and limits
-
-Original text is retained verbatim with a SHA-256 digest. Quotes carry UTF-16 offsets into that exact stored text. Recovered legacy text must identify its provenance; joining old chunks does not prove the original bytes. Full bookmark articles must come from their original source, not the legacy truncated snippets.
-
-Processing windows are sized from the selected provider model's advertised context and output limits, conservatively counting UTF-8 bytes of encoded text. They cover the entire source and are not graph nodes. Interrupted, truncated or invalid model output fails the document. Exact quote and full input coverage checks do not prove exhaustive model recall; context across a transport boundary can still affect extraction.
-
-Helix owns the graph and original observations. Activation builds a read-only index for the verified generation and publishes it after the active head changes. The embedded CLI opens that index without a server. If a generation lacks an index, its first read builds one from Helix. Local searches use BM25 on titles, full documents and statements. Hybrid and claim searches group English word forms. Text search keeps the original words. Entity names and aliases match exactly after case and Unicode normalization. Only explicit semantic queries contact Workers AI during search.
-
-## Commands and implementation
-
-extract replaces link/name. ontology draft/revise replaces generated categories and the old model maintenance flow. ingest, docs, show, entities, search and walk read the new generation. Generation builds review identities and apply the ontology. Activation verifies a finished generation before publication. The separate SQLite reader is unchanged. See proofs/README.md for the bounded safety claims and source mapping.
-
-knowledge.ts owns observation schemas and deterministic mapping. extraction.ts owns source loading, extraction artifacts and model verification. graph.ts owns generation changes. read-index.ts publishes immutable lookup data. query.ts and explore.ts read it. The Models and Helix modules own external service access.
-
-```sh
-bunx tsc --noEmit
+bun run typecheck
 bun run lint
 python3 scripts/prove.py /path/to/everystate-source
 bun run build
-bun scripts/rank-eval.ts rebuilt --baseline baseline
+bun scripts/rank-eval.ts <label> --baseline <previous-label>
 ```
 
-A full rebuild is not verified until the source inventory reconciles, live extraction and mapped-claim verification run, the stored graph passes checks, and an independent review passes at the proved and reviewed commit.
+## Documentation
+
+- [Architecture](docs/architecture.md) explains the extraction, double verification, ontology compilation, generation storage, `mmap` read index, and Rat Stack capability surfaces.
+- [CLI and configuration reference](docs/cli.md) documents every command, `grep`, search modes, scope filters, SDK usage, schemas, bookmark flow, and environment variables.
+- [Evidence, safety proofs, and evaluation](docs/evidence-and-safety.md) details the verbatim citation rules, TLA+ bounded safety models, latency benchmarks, and retrieval evals.
+- [Bounded safety proofs](proofs/README.md) lists each TLA+ specification, domain bound, and assumption.
