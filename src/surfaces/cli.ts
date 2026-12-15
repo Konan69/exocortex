@@ -6,7 +6,6 @@ import { callCapability } from "../pool.ts"
 import { ReadErrorSchema } from "../read/errors.ts"
 import { SearchMode, SemanticStatus, ShowOutput } from "../read/schema.ts"
 import { sectionText } from "../source-text.ts"
-import { CodeModeError, runCodeMode } from "./code.ts"
 import { CapabilityCallError, catalogSearch, catalogTypes, toolsProxy, type ToolsProxy } from "./invoker.ts"
 import { runMcpServer } from "./mcp.ts"
 
@@ -14,11 +13,20 @@ type Exo = ToolsProxy<typeof capabilities>
 type Values = { readonly [flag: string]: string | boolean | ReadonlyArray<string | boolean> | undefined }
 type Rendered = { readonly value: unknown; readonly text: string }
 
-const SCOPE_USAGE = "[--kind K] [--source S] [--doc D] [--category C] [--entity E] [--min-salience N]"
+const SCOPE_USAGE = "[--kind K] [--exclude-kind K] [--source S] [--exclude-source S] [--doc D] [--category C] [--entity E] [--min-salience N]"
 const many = { type: "string", multiple: true } as const
 const one = { type: "string" } as const
 const flag = { type: "boolean" } as const
-const scopeOptions = { kind: many, source: many, doc: many, category: many, entity: one, "min-salience": one } as const satisfies ParseArgsOptionsConfig
+const scopeOptions = {
+  kind: many,
+  "exclude-kind": many,
+  source: many,
+  "exclude-source": many,
+  doc: many,
+  category: many,
+  entity: one,
+  "min-salience": one,
+} as const satisfies ParseArgsOptionsConfig
 
 const str = (values: Values, name: string) => {
   const value = values[name]
@@ -49,7 +57,9 @@ const finite = (values: Values, name: string) => {
 const scopeOf = (values: Values) => {
   const scope = defined({
     kind: list(values, "kind"),
+    excludeKind: list(values, "exclude-kind"),
     source: list(values, "source"),
+    excludeSource: list(values, "exclude-source"),
     doc: list(values, "doc"),
     category: list(values, "category"),
     entity: str(values, "entity"),
@@ -202,12 +212,11 @@ const CAPABILITY_COMMANDS = {
 } as const satisfies { readonly [N in keyof Exo as N extends "$codemode" ? never : N]: Spec }
 
 const SURFACE_USAGE = {
-  code: { usage: "code [-e <js> | <file> | -] [--generation G] [--json]", description: "Run a JavaScript program against the exo capabilities and print { result, logs, toolCalls }" },
   catalog: { usage: "catalog [--types | --query <q> [--limit N] [--offset N]] [--json]", description: "Print the TypeScript declarations of the capabilities, or rank them by intent" },
-  mcp: { usage: "mcp [--generation G]", description: "Serve the capabilities plus execute and catalog over stdio MCP" },
+  mcp: { usage: "mcp [--generation G]", description: "Serve the read-only capabilities and catalog over stdio MCP" },
 } as const
 
-export const READ_COMMANDS = ["grep", "search", "show", "docs", "entities", "walk", "claim", "stats", "ontology", "code", "catalog", "mcp"] as const
+export const READ_COMMANDS = ["grep", "search", "show", "docs", "entities", "walk", "claim", "stats", "ontology", "catalog", "mcp"] as const
 export type ReadCommand = (typeof READ_COMMANDS)[number]
 
 const withCommonFlags = <K extends string>(specs: { readonly [C in K]: { readonly usage: string; readonly description: string } }) =>
@@ -234,39 +243,6 @@ const fail = (error: unknown, json: boolean) => {
   const failure = describeFailure(error)
   console.error(json ? JSON.stringify(failure) : failure.message)
   process.exitCode = 1
-}
-
-const encodeCodeModeError = Schema.encodeEffect(CodeModeError)
-
-const readProgram = async (positionals: ReadonlyArray<string>, inline: string | undefined) => {
-  if (inline !== undefined) {
-    if (positionals.length) throw Error("Pass either -e <js> or a file, not both")
-    return inline
-  }
-  const [source, ...rest] = positionals
-  if (rest.length) throw Error(`exo ${READ_USAGE.code}`)
-  if (source !== undefined && source !== "-") return Bun.file(source).text()
-  if (source === undefined && process.stdin.isTTY) throw Error(`exo ${READ_USAGE.code}`)
-  return Bun.stdin.text()
-}
-
-const runCode = async (args: ReadonlyArray<string>) => {
-  const { values, positionals } = parseArgs({ args: [...args], allowPositionals: true, options: { ...common, eval: { type: "string", short: "e" } } })
-  if (values.help) return console.log(`exo ${READ_USAGE.code}`)
-  const code = await readProgram(positionals, values.eval)
-  const run = runCodeMode(code, capabilities, (name, input) => callCapability(name, input, values.generation)).pipe(
-    Effect.map(result => console.log(JSON.stringify(result, null, values.json ? undefined : 2))),
-    Effect.catchTag("CodeModeError", error =>
-      encodeCodeModeError(error).pipe(
-        Effect.orDie,
-        Effect.map(encoded => {
-          console.error(JSON.stringify(encoded))
-          process.exitCode = 1
-        })
-      )
-    )
-  )
-  await Effect.runPromise(run)
 }
 
 const runCatalog = (args: ReadonlyArray<string>) => {
@@ -306,7 +282,6 @@ const runCapability = async (command: keyof typeof CAPABILITY_COMMANDS, args: Re
 
 export const runReadCommand = async (command: ReadCommand, args: ReadonlyArray<string>) => {
   try {
-    if (command === "code") return await runCode(args)
     if (command === "catalog") return runCatalog(args)
     if (command === "mcp") return await runMcp(args)
     return await runCapability(command, args)

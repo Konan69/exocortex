@@ -7,7 +7,9 @@ const defaulted = <S extends Schema.Top>(schema: S, value: S["Encoded"]) => sche
 
 export const Scope = Schema.Struct({
   kind: Schema.optional(Schema.Array(Schema.String)),
+  excludeKind: Schema.optional(Schema.Array(Schema.String)),
   source: Schema.optional(Schema.Array(Schema.String)),
+  excludeSource: Schema.optional(Schema.Array(Schema.String)),
   doc: Schema.optional(Schema.Array(Schema.String)),
   category: Schema.optional(Schema.Array(Schema.String)),
   entity: Schema.optional(Schema.String),
@@ -59,6 +61,7 @@ const DocumentRef = {
   url: Schema.String,
   sourceHash: Schema.String,
   pending: Schema.Boolean,
+  length: Count,
 }
 
 export const Bm25Signal = Schema.Struct({ score: Schema.Finite, rank: Rank, start: Schema.optional(Count) })
@@ -172,8 +175,8 @@ export type Passage = typeof Passage.Type
 export const ShowInput = Schema.Struct({
   id: Schema.String,
   at: Schema.optional(Count),
-  before: defaulted(Count, 600),
-  after: defaulted(Count, 1200),
+  before: Schema.optional(Count),
+  after: Schema.optional(Count),
 })
 export type ShowInput = typeof ShowInput.Type
 

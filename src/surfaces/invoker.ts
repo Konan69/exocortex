@@ -9,7 +9,7 @@ import { invokerFor, SearchResult } from "rat-stack/packages/capability/src/to-c
 export { defineContract, failureSchemaOf } from "rat-stack/packages/capability/src/contract.ts"
 export type { AnyCapability, Capability, InputOf, NameOf, OutputOf, RequirementsOf } from "rat-stack/packages/capability/src/contract.ts"
 export { implement } from "rat-stack/packages/capability/src/implement.ts"
-export { ExecuteResult, SearchResult } from "rat-stack/packages/capability/src/to-code-mode.ts"
+export { SearchResult } from "rat-stack/packages/capability/src/to-code-mode.ts"
 
 export const InvokeOutcome = Schema.TaggedUnion({
   Ok: { value: Schema.Unknown },

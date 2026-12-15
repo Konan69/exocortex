@@ -2,9 +2,8 @@ import * as BunStdio from "@effect/platform-bun/BunStdio"
 import { Effect, Layer, Schema } from "effect"
 import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai"
 import { wireFailureSchema } from "rat-stack/packages/capability/src/wire-failure.ts"
-import { CodeModeError, runCodeMode } from "./code.ts"
 import {
-  type AnyCapability, type CallTool, catalogSearch, catalogTypes, ExecuteResult, failureSchemaOf, InvokeOutcome, outcomeOf, SearchResult,
+  type AnyCapability, type CallTool, catalogSearch, catalogTypes, failureSchemaOf, InvokeOutcome, outcomeOf, SearchResult,
 } from "./invoker.ts"
 
 const HostFailure = Schema.TaggedStruct("HostFailure", { message: Schema.String })
@@ -21,29 +20,8 @@ const capabilityTool = ({ contract }: AnyCapability) =>
     .annotate(Tool.Idempotent, contract.annotations.idempotent)
     .annotate(Tool.OpenWorld, contract.annotations.openWorld)
 
-const executeDescription = (capabilities: readonly AnyCapability[]) => [
-  "Run a JavaScript program against Exo's capabilities. The program is the body of an async function with `tools` (alias `exo`) and `console` in scope.",
-  "`return` a JSON value to get it back as `result`; `console.log` lines come back in `logs`; every capability call is listed in `toolCalls`.",
-  "Each `tools.<name>(input)` validates input against the capability's schema and resolves with its output or rejects with an Error carrying the failure's `_tag`, `tag` and `detail`.",
-  "Call `tools.$codemode.search({ query })` or `tools.$codemode.types()` inside the program, or the `catalog` tool, for signatures.",
-  "",
-  "```ts",
-  catalogTypes(capabilities).trimEnd(),
-  "```",
-].join("\n")
-
-const execute = (capabilities: readonly AnyCapability[]) =>
-  Tool.make("execute", {
-    description: executeDescription(capabilities),
-    parameters: Schema.Struct({ code: Schema.String }),
-    success: ExecuteResult,
-    failure: Schema.toEncoded(CodeModeError),
-  }).annotate(Tool.Readonly, false)
-    .annotate(Tool.Destructive, true)
-    .annotate(Tool.OpenWorld, true)
-
 const catalog = Tool.make("catalog", {
-  description: "Without `query`, return the TypeScript declarations of the `tools` object `execute` programs call. With `query`, rank capabilities by intent and return each match's signature; page with `offset: next.offset`.",
+  description: "Without `query`, return the TypeScript declarations of Exo's capabilities. With `query`, rank capabilities by intent and return each match's signature; page with `offset: next.offset`.",
   parameters: Schema.Struct({
     query: Schema.optional(Schema.String),
     limit: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
@@ -55,8 +33,6 @@ const catalog = Tool.make("catalog", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false)
-
-const encodeCodeModeError = Schema.encodeEffect(CodeModeError)
 
 export const mcpLayer = (capabilities: readonly AnyCapability[], callTool: CallTool, options?: { readonly name?: string; readonly version?: string }) => {
   const direct = Toolkit.make(...capabilities.map(capabilityTool))
@@ -73,10 +49,8 @@ export const mcpLayer = (capabilities: readonly AnyCapability[], callTool: CallT
         })),
       ),
   ])))
-  const codeMode = Toolkit.make(execute(capabilities), catalog)
-  const codeModeHandlers = codeMode.toLayer({
-    execute: ({ code }) =>
-      runCodeMode(code, capabilities, callTool).pipe(Effect.catchTag("CodeModeError", error => encodeCodeModeError(error).pipe(Effect.orDie, Effect.flatMap(Effect.fail)))),
+  const discovery = Toolkit.make(catalog)
+  const discoveryHandlers = discovery.toLayer({
     catalog: ({ query, limit, offset }) =>
       Effect.succeed(query === undefined
         ? { declarations: catalogTypes(capabilities) }
@@ -88,7 +62,7 @@ export const mcpLayer = (capabilities: readonly AnyCapability[], callTool: CallT
     protocols: [McpProtocol.v2025_11_25, McpProtocol.v2025_06_18, McpProtocol.v2025_03_26, McpProtocol.v2024_11_05],
     registrations: Layer.mergeAll(
       McpServer.toolkit(direct).pipe(Layer.provide(directHandlers)),
-      McpServer.toolkit(codeMode).pipe(Layer.provide(codeModeHandlers)),
+      McpServer.toolkit(discovery).pipe(Layer.provide(discoveryHandlers)),
     ),
   }).pipe(Layer.provide(BunStdio.layer))
 }

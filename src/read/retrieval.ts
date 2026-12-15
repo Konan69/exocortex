@@ -216,7 +216,7 @@ const claimFilter = (index: ExoIndexService, inScope: ReadonlySet<number>, relat
 
 const documentRef = (index: ExoIndexService, doc: number) => {
   const d = index.docs[doc]!
-  return { documentId: d.id, title: d.title, kind: d.kind, source: d.source, url: d.url, sourceHash: d.sourceHash, pending: d.pending }
+  return { documentId: d.id, title: d.title, kind: d.kind, source: d.source, url: d.url, sourceHash: d.sourceHash, pending: d.pending, length: d.length }
 }
 
 type BM25Documents = Ranking & { readonly located: ReadonlyMap<number, Located> }

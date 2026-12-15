@@ -147,7 +147,34 @@ const HEADING = /^#{1,6}[ \t]+.+$/gm
 const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff
 const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff
 
-export const boundedContext = (content: string, at: number, through = at, before = 600, after = 1200): Option.Option<Excerpt> => {
+const DEFAULT_BEFORE = 600
+const DEFAULT_AFTER = 1200
+
+const snapStart = (content: string, target: number, ceiling: number) => {
+  if (target <= 0) return 0
+  let start = target
+  const space = content.slice(start, ceiling).match(/\s+/u)
+  if (space) start += space.index! + space[0].length
+  else if (isLowSurrogate(content.charCodeAt(start))) start--
+  return start
+}
+
+const snapEnd = (content: string, target: number, floor: number) => {
+  if (target >= content.length) return content.length
+  let end = target
+  let snapped = false
+  for (let i = end - 1; i > floor; i--) {
+    if (/\s/u.test(content[i]!)) {
+      end = i
+      snapped = true
+      break
+    }
+  }
+  if (!snapped && isHighSurrogate(content.charCodeAt(end - 1))) end++
+  return end
+}
+
+export const boundedContext = (content: string, at: number, through = at, before?: number, after?: number): Option.Option<Excerpt> => {
   if (content.length === 0 && at === 0) return Option.some({ start: 0, end: 0, content: "" })
   if (!Number.isInteger(at) || at < 0 || at >= content.length) return Option.none()
   const spanEnd = Math.max(at, Math.min(through, content.length))
@@ -155,42 +182,30 @@ export const boundedContext = (content: string, at: number, through = at, before
   let previous = 0
   let end = content.length
   let enclosing = false
-  for (const boundary of content.matchAll(BOUNDARY)) {
-    const position = boundary.index + boundary[0].length
-    if (position <= at) {
-      start = previous
-      previous = position
-    } else if (position >= spanEnd) {
-      if (enclosing) {
-        end = position
-        break
-      }
-      enclosing = true
-    }
-  }
-  if (at - start > before) {
-    start = at - before
-    const space = content.slice(start, at).match(/\s+/u)
-    if (space) start += space.index! + space[0].length
-    else if (start > 0 && isLowSurrogate(content.charCodeAt(start))) start--
-  }
-  if (end - spanEnd > after) {
-    end = spanEnd + after
-    let snapped = false
-    for (let i = end - 1; i > spanEnd; i--) {
-      if (/\s/u.test(content[i]!)) {
-        end = i
-        snapped = true
-        break
+  if (before === undefined || after === undefined) {
+    for (const boundary of content.matchAll(BOUNDARY)) {
+      const position = boundary.index + boundary[0].length
+      if (position <= at) {
+        start = previous
+        previous = position
+      } else if (position >= spanEnd) {
+        if (enclosing) {
+          end = position
+          break
+        }
+        enclosing = true
       }
     }
-    if (!snapped && end < content.length && isHighSurrogate(content.charCodeAt(end - 1))) end++
   }
+  if (before !== undefined) start = snapStart(content, at - before, at)
+  else if (at - start > DEFAULT_BEFORE) start = snapStart(content, at - DEFAULT_BEFORE, at)
+  if (after !== undefined) end = snapEnd(content, spanEnd + after, spanEnd)
+  else if (end - spanEnd > DEFAULT_AFTER) end = snapEnd(content, spanEnd + DEFAULT_AFTER, spanEnd)
   const heading = content.slice(0, at).match(HEADING)?.at(-1)
   return Option.some(defined({ start, end, heading, content: content.slice(start, end) }))
 }
 
-export const readPassage = (source: Source, at: number, through = at, before = 600, after = 1200): Option.Option<Passage> => {
+export const readPassage = (source: Source, at: number, through = at, before?: number, after?: number): Option.Option<Passage> => {
   const sections = source.bookmarkContext ?? []
   if (at < source.content.length || sections.length === 0) return boundedContext(source.content, at, through, before, after)
   let offset = source.content.length
@@ -233,7 +248,9 @@ export const selectScope = (index: ExoIndexService, scope: Scope | undefined): R
   const selected = new Set<number>()
   for (const [i, doc] of index.docs.entries()) {
     if (scope?.kind?.length && !scope.kind.includes(doc.kind)) continue
+    if (scope?.excludeKind?.length && scope.excludeKind.includes(doc.kind)) continue
     if (scope?.source?.length && !scope.source.includes(doc.source)) continue
+    if (scope?.excludeSource?.length && scope.excludeSource.includes(doc.source)) continue
     if (scope?.doc?.length && !scope.doc.includes(doc.id)) continue
     if (categories?.length && (doc.category === undefined || !categories.includes(categoryKey(doc.category)))) continue
     if (scope?.minSalience !== undefined && (doc.salience === undefined || doc.salience < scope.minSalience)) continue
@@ -393,6 +410,7 @@ export const docs = Effect.fn("ExoIndex.docs")(function* (input: DocsInput) {
       url: doc.url,
       sourceHash: doc.sourceHash,
       pending: doc.pending,
+      length: doc.length,
       provenance: doc.provenance,
       category: doc.category,
       salience: doc.salience,
