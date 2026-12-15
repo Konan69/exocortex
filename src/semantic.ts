@@ -2,7 +2,6 @@ import { writeFileSync, readFileSync, mkdtempSync } from "node:fs"
 import { join } from "node:path"
 import { RETRIEVAL } from "./ai/retrieval.ts"
 import { hash, published, publish, type Index } from "./read-index.ts"
-import { resolve, sourceResult, type Filters } from "./explore.ts"
 
 type Vectors = { model: string; keys: string[]; documents: number; claims: number }
 const width = RETRIEVAL.dimensions
@@ -69,61 +68,4 @@ export async function embed(
   open(dir)
   publish(index.dir, dir, "vectors")
   return { embedded: pending.size, documents: info.documents, claims: info.claims, model: info.model }
-}
-
-function dotProducts(values: Float32Array, query: Float32Array, order: number[]) {
-  const scores = new Float32Array(values.length / width)
-  for (const i of order) {
-    let dot = 0
-    for (let j = 0, p = i * width; j < width; j += 4, p += 4) {
-      dot += query[j]! * values[p]! + query[j + 1]! * values[p + 1]! + query[j + 2]! * values[p + 2]! + query[j + 3]! * values[p + 3]!
-    }
-    scores[i] = dot
-  }
-  return scores
-}
-
-const opened = new WeakMap<Index, { directory: string; data: ReturnType<typeof open> }>()
-
-function load(index: Index, directory: string) {
-  const cached = opened.get(index)
-  if (cached?.directory === directory) return cached.data
-  const data = open(directory)
-  opened.set(index, { directory, data })
-  return data
-}
-
-export async function semantic(index: Index, request: Promise<number[][]>, scope: Set<string>, filters: Filters, top: number) {
-  const directory = published(index.dir, "vectors")
-  if (!directory) throw Error("Run exo embed for semantic search on this generation")
-  const { vectors, info } = load(index, directory)
-  const order: number[] = []
-  for (const [i, doc] of index.docs.entries()) {
-    if (!scope.has(doc.id)) continue
-    if (!filters.relation) order.push(i)
-    for (const fact of doc.claims) order.push(info.documents + fact)
-  }
-  const [q] = await request
-  if (!q || info.documents !== index.docs.length || info.claims !== index.factCount) throw Error("Vector coverage mismatch")
-  const scores = dotProducts(vectors, Float32Array.from(q), order)
-  const endpoints = filters.entity && new Set(resolve(index, filters.entity, scope).map(e => e.entityId))
-  order.sort((a, b) => scores[b]! - scores[a]!)
-  const seen = new Set<number>()
-  const hits = []
-  const claims = []
-  for (const i of order) {
-    const claim = i - info.documents
-    const doc = claim < 0 ? i : index.factDoc(claim)
-    const fact = claim < 0 ? undefined : index.fact(claim)
-    if (filters.relation && fact?.relation !== filters.relation) continue
-    if (endpoints && fact && !endpoints.has(fact.subject) && !(fact.object && endpoints.has(fact.object))) continue
-    const score = scores[i]!
-    if (fact && claims.length < top) claims.push({ ...fact, score })
-    if (!seen.has(doc) && hits.length < top) {
-      seen.add(doc)
-      hits.push({ ...sourceResult(index.docs[doc]!, score), match: fact ? "claim" : "title", claim: fact, start: fact?.evidence[0]!.start })
-    }
-    if (hits.length === top && claims.length === top) break
-  }
-  return { entities: [], entityCount: 0, claims, hits }
 }

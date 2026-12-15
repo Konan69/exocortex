@@ -5,6 +5,9 @@
   "bin": {
     "exo": "dist/exo"
   },
+  "exports": {
+    "./sdk": "./src/sdk.ts"
+  },
   "scripts": {
     "build": "bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --bytecode --format=esm exo.ts --outfile dist/exo",
     "exo": "./dist/exo",

@@ -1,7 +1,7 @@
 import { BunRuntime } from "@effect/platform-bun"
 import { ExoLive } from "./live.ts"
-import { queries } from "./query.ts"
 import { stream } from "./stream.ts"
+import { READ_COMMANDS, READ_USAGE } from "./surfaces/cli.ts"
 import { join } from "node:path"
 import { Console, Effect, Option } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
@@ -151,11 +151,11 @@ const bookmarksCommand = Command.make("bookmarks", {
   yield* Graph.activate(next.id, current.value)
 })).pipe(Command.withDescription("Import X bookmarks and extract pending article bookmarks"))
 
-const streamCommand = Command.make("stream", {}, () => stream).pipe(Command.withDescription("Send one JSON array of read command arguments per line. Returns one JSON result per line."))
+const streamCommand = Command.make("stream", {}, () => stream).pipe(Command.withDescription("Send one JSON capability request { name, input, generation? } per line. Returns one JSON outcome { _tag: Ok, value } or { _tag: Err, tag, error } per line."))
 
 export const exo = Command.make("exo").pipe(Command.withDescription("Source observations, versioned ontology mapping and evidence-backed knowledge graphs"),
   Command.withSubcommands([streamCommand, extractCommand, mapCommand, rebalanceCommand, ingestCommand, ontologyCommand, activateCommand, embedCommand, bookmarksCommand,
-    ...Object.entries(queries).filter(([name])=>name!=="ontology").map(([name,usage])=>Command.make(name).pipe(Command.withDescription(usage)))]))
+    ...READ_COMMANDS.filter(name => name !== "ontology").map(name => Command.make(name).pipe(Command.withDescription(READ_USAGE[name])))]))
 export const run = (argv: ReadonlyArray<string>) => Effect.gen(function*() {
   yield* Command.runWith(exo, { version: "3.0.0" })(argv)
   const usage = yield* (yield* Models).usage

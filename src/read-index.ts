@@ -36,7 +36,7 @@ export type Document = Omit<Source, "content" | "bookmarkContext"> & {
 }
 export type Node = Entity & { claims: number[] }
 export const hash = (text: string) => createHash("sha256").update(text).digest("hex")
-export const canonical = (name: string) => name.normalize("NFC").trim().toLocaleLowerCase()
+export const canonical = (name: string) => name.normalize("NFC").trim().toLowerCase()
 export const words = (text: string) => canonical(text).match(/[\p{L}\p{N}\p{M}]+/gu) ?? []
 export const rootWord = (word: string) => (/^[a-z]+$/.test(word) ? stemmer(word) : word)
 export const categoryKey = (category: string) =>

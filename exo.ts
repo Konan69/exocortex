@@ -1,27 +1,21 @@
 #!/usr/bin/env bun
-import { queries } from "./src/query.ts"
-import { read, reader } from "./src/pool.ts"
-import { projectRoot } from "./src/root.ts"
 import { existsSync } from "node:fs"
+import { reader } from "./src/pool.ts"
+import { projectRoot } from "./src/root.ts"
+import { isReadCommand, runReadCommand } from "./src/surfaces/cli.ts"
 
 const env = projectRoot + "/.env"
 if (Bun.isStandaloneExecutable && existsSync(env)) process.loadEnvFile(env)
 
-const args = process.argv.slice(2)
-const command = args[0] as keyof typeof queries
-if (process.send && args[0] === "reader") {
+const [command, ...rest] = process.argv.slice(2)
+if (process.send && command === "reader") {
   reader()
-} else if (args[0] === "stream" && args.length === 1) {
+} else if (command === "stream" && rest.length === 0) {
   const { runStream } = await import("./src/stream.ts")
   await runStream()
-} else if (Object.hasOwn(queries, command) && !(command === "ontology" && ["draft", "revise"].includes(args[1] ?? ""))) {
-  try {
-    console.log(await read(command, args.slice(1)))
-  } catch (cause) {
-    console.error(cause instanceof Error ? cause.message : String(cause))
-    process.exitCode = 1
-  }
+} else if (isReadCommand(command) && !(command === "ontology" && ["draft", "revise"].includes(rest[0] ?? ""))) {
+  await runReadCommand(command, rest)
 } else {
   const { main } = await import("./src/cli.ts")
-  main(args)
+  main(process.argv.slice(2))
 }

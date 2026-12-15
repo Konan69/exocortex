@@ -1,9 +1,47 @@
 import { closeSync, openSync, lstatSync, mkdirSync, statSync, unlinkSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
-import { hash, type Index } from "./read-index.ts"
-import { queries, query } from "./query.ts"
+import { Effect, Logger, Schema } from "effect"
+import { wireFailureSchema } from "rat-stack/packages/capability/src/wire-failure.ts"
+import { capabilities, readLayer } from "./capabilities.ts"
+import { ReadErrorSchema } from "./read/errors.ts"
+import { hash } from "./read-index.ts"
 import { projectRoot } from "./root.ts"
+import { type CallTool, CapabilityCallError, InvokeOutcome, invokerOf, outcomeOf, settle } from "./surfaces/invoker.ts"
+
+export const CapabilityRequest = Schema.Struct({ name: Schema.String, input: Schema.Unknown, generation: Schema.optional(Schema.String) })
+export type CapabilityRequest = typeof CapabilityRequest.Type
+
+const RequestText = Schema.fromJsonString(CapabilityRequest)
+const OutcomeText = Schema.fromJsonString(InvokeOutcome)
+const encodeReadError = Schema.encodeUnknownEffect(wireFailureSchema(ReadErrorSchema))
+
+const openInvoker = (generation: string | undefined) =>
+  invokerOf(capabilities).pipe(
+    Effect.provide(readLayer(generation)),
+    Effect.provideService(Logger.LogToStderr, true),
+    Effect.catch(error =>
+      encodeReadError(error).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(Schema.Json)),
+        Effect.orDie,
+        Effect.flatMap(detail => Effect.fail(new CapabilityCallError(error._tag, detail, error.message)))
+      )
+    )
+  )
+
+const warm = new Map<string, Promise<CallTool>>()
+
+const invokerAt = (generation: string | undefined) => {
+  const key = generation ?? "active"
+  const cached = warm.get(key)
+  if (cached !== undefined) return cached
+  const opened = Effect.runPromise(openInvoker(generation))
+  warm.set(key, opened)
+  opened.catch(() => warm.delete(key))
+  return opened
+}
+
+const callLocal = (name: string, input: unknown, generation?: string) => invokerAt(generation).then(call => call(name, input))
 
 function endpoint() {
   const dir = join(homedir(), ".cache", "exo")
@@ -16,40 +54,36 @@ function endpoint() {
 }
 
 export function reader() {
-  const session = {}
   const server = Bun.serve({
     unix: endpoint(),
     async fetch(req, server) {
       server.timeout(req, 0)
       idle.refresh()
       try {
-        const { command, args, json } = await req.json() as { command: keyof typeof queries; args: string[]; json: boolean }
-        if (!Object.hasOwn(queries, command) || typeof command !== "string" || typeof json !== "boolean" ||
-            !Array.isArray(args) || !args.every(a => typeof a === "string"))
-          throw Error("Invalid read command")
-        return new Response(await query(command, args, session, json))
+        const { name, input, generation } = await Effect.runPromise(Schema.decodeUnknownEffect(RequestText)(await req.text()))
+        const outcome = await outcomeOf(callLocal(name, input, generation))
+        return new Response(await Effect.runPromise(Schema.encodeEffect(OutcomeText)(outcome)))
       } catch (cause) {
-        return new Response(cause instanceof Error ? cause.message : String(cause), { status: 400 })
+        return new Response(cause instanceof Error ? cause.message : String(cause), { status: 500 })
       }
-    }
+    },
   })
   const idle = setTimeout(() => server.stop(), 5 * 60_000)
   process.send!(true)
 }
 
-export async function read(command: keyof typeof queries, args: string[], session?: { index?: Index }) {
-  if (!Bun.isStandaloneExecutable || !process.env.HELIX_URL?.startsWith("file:"))
-    return query(command, args, session, !!session)
+async function callReader(request: CapabilityRequest) {
   const unix = endpoint()
-  const request = () => fetch("http://localhost/", { unix, method: "POST", body: JSON.stringify({ command, args, json: !!session }) })
-  const res = await request().catch(async cause => {
+  const body = await Effect.runPromise(Schema.encodeEffect(RequestText)(request))
+  const send = () => fetch("http://localhost/", { unix, method: "POST", body })
+  const res = await send().catch(async cause => {
     if (cause.code !== "ENOENT" && cause.code !== "ECONNREFUSED") throw cause
     // Serialize only cold starts. flock holds the directory descriptor until close, even across concurrent CLI invocations.
     const fd = openSync(dirname(unix), "r")
     try {
       if (!Bun.spawnSync(["/usr/bin/flock", "-x", "0"], { stdin: fd }).success) throw Error("Cannot coordinate Exo startup")
       try {
-        return await request()
+        return await send()
       } catch (retry) {
         const code = (retry as NodeJS.ErrnoException).code
         if (code === "ECONNREFUSED" && lstatSync(unix, { throwIfNoEntry: false })?.isSocket()) unlinkSync(unix)
@@ -58,20 +92,29 @@ export async function read(command: keyof typeof queries, args: string[], sessio
       const ready = Promise.withResolvers<void>()
       const { HOME, PATH, EXO_TENANT, HELIX_URL, EXO_CF_ACCOUNT_ID, HELIXDB_EMBEDDED_NODE_PACKAGE } = process.env
       const child = Bun.spawn([process.execPath, "reader"], {
-        cwd: projectRoot, detached: true, stdin: "ignore", stdout: "ignore", stderr: "ignore",
+        cwd: projectRoot,
+        detached: true,
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
         env: { HOME, PATH, EXO_TENANT, HELIX_URL, EXO_CF_ACCOUNT_ID, HELIXDB_EMBEDDED_NODE_PACKAGE },
         ipc: () => ready.resolve(),
-        onExit: () => ready.reject(Error("Exo reader failed to start"))
+        onExit: () => ready.reject(Error("Exo reader failed to start")),
       })
       await ready.promise
       child.disconnect()
       child.unref()
-      return request()
+      return send()
     } finally {
       closeSync(fd)
     }
   })
-  const result = await res.text()
-  if (!res.ok) throw Error(result)
-  return result
+  const text = await res.text()
+  if (!res.ok) throw Error(text)
+  return settle(await Effect.runPromise(Schema.decodeUnknownEffect(OutcomeText)(text)))
 }
+
+export const callCapability = (name: string, input: unknown, generation?: string): Promise<unknown> =>
+  Bun.isStandaloneExecutable && process.env.HELIX_URL?.startsWith("file:")
+    ? callReader({ name, input, ...(generation === undefined ? {} : { generation }) })
+    : callLocal(name, input, generation)

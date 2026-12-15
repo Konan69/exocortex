@@ -37,6 +37,13 @@
         { "include": ["src/stream.ts"], "options": { "allowedUnstableApis": [
           "@effect/platform-bun/BunStdio#layer", "effect/Stdio#Stdio"
         ] } },
+        { "include": ["src/surfaces/mcp.ts"], "options": { "allowedUnstableApis": [
+          "@effect/platform-bun/BunStdio#layer",
+          "effect/ai/McpProtocol#v2024_11_05", "effect/ai/McpProtocol#v2025_03_26", "effect/ai/McpProtocol#v2025_06_18", "effect/ai/McpProtocol#v2025_11_25",
+          "effect/ai/McpServer#layerStdio", "effect/ai/McpServer#toolkit",
+          "effect/ai/Tool#Destructive", "effect/ai/Tool#EmptyParams", "effect/ai/Tool#Idempotent", "effect/ai/Tool#make", "effect/ai/Tool#OpenWorld", "effect/ai/Tool#Readonly",
+          "effect/ai/Toolkit#make"
+        ] } },
         { "include": ["scripts/rank-eval.ts"], "options": { "allowedUnstableApis": [
           "@effect/platform-bun/BunRuntime#runMain", "@effect/platform-bun/BunServices#layer",
           "effect/FileSystem#FileSystem", "effect/process/ChildProcess#make", "effect/process/ChildProcessSpawner#ChildProcessSpawner"

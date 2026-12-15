@@ -22,9 +22,15 @@ const Gold = Schema.Struct({
 type Gold = typeof Gold.Type
 const Output = Schema.fromJsonString(Schema.Struct({
   generation: Schema.String,
-  hits: Schema.Array(Schema.Struct({ documentId: Schema.String, start: Schema.optional(Schema.Int) })),
+  hits: Schema.Array(Schema.Struct({
+    documentId: Schema.String,
+    signals: Schema.Struct({
+      bm25: Schema.optional(Schema.Struct({ start: Schema.optional(Schema.Int) })),
+      vector: Schema.optional(Schema.Struct({ start: Schema.optional(Schema.Int) })),
+    }),
+  })),
 }))
-const Excerpt = Schema.fromJsonString(Schema.Struct({ start: Schema.Int, content: Schema.String }))
+const Excerpt = Schema.fromJsonString(Schema.Struct({ result: Schema.Struct({ start: Schema.Int, content: Schema.String }) }))
 const Run = Schema.Struct({
   label: Schema.String,
   generation: Schema.optional(Schema.String),
@@ -80,11 +86,12 @@ const program = Effect.gen(function*() {
     let located = false
     if (gold.start !== undefined) {
       const hit = hits.find(h => gold.relevant[h.documentId] === 2)
-      if (hit?.start !== undefined) {
-        const excerpt = yield* cli("show", hit.documentId, "--at", String(hit.start), "--generation", generation)
-        const { content, start } = yield* Schema.decodeUnknownEffect(Excerpt)(excerpt)
-        const at = gold.start - start
-        located = at >= 0 && content.slice(at, at + gold.query.length) === gold.query
+      const at = hit?.signals.bm25?.start ?? hit?.signals.vector?.start
+      if (hit !== undefined && at !== undefined) {
+        const excerpt = yield* cli("show", hit.documentId, "--at", String(at), "--generation", generation)
+        const { content, start } = (yield* Schema.decodeUnknownEffect(Excerpt)(excerpt)).result
+        const offset = gold.start - start
+        located = offset >= 0 && content.slice(offset, offset + gold.query.length) === gold.query
       }
     }
     return { id: gold.id, type: gold.type, ...score(gold, ranked), ms, ranked, generation, located }
