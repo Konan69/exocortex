@@ -60,7 +60,7 @@ export async function query(command: keyof typeof queries, args: string[], sessi
   }
   if (v.help) {
     return command === "search"
-      ? usage + "\nLocal search returns entities, supported claims and original sources separately. Vector search sends the query to Workers AI."
+      ? usage + "\nHybrid search combines local lexical/graph matching with semantic vectors via Workers AI when available. Use --mode text, graph or claims for local-only search."
       : usage
   }
   const scopeFlags = ["kind", "source", "doc", "category", "min-salience", "entity"]
@@ -146,8 +146,22 @@ export async function query(command: keyof typeof queries, args: string[], sessi
   }
   if (command === "walk") return print({ generation: stats.id, ...walk(index, text, number(v.hops, v.to ? 4 : 1, 1), v.to, filters) })
   if (mode === "vector" && !published(dir, "vectors")) throw Error("Run exo embed for semantic search on this generation")
-  const request = mode === "vector" && scope.size ? retrieve([text], "queries") : undefined
-  const results = request ? await semantic(index, request, scope, filters, top) : find(index, text, mode, filters, top, scope)
+  const results =
+    mode === "vector"
+      ? scope.size
+        ? await semantic(index, retrieve([text], "queries"), scope, filters, top)
+        : { entities: [], entityCount: 0, claims: [], hits: [] }
+      : mode === "hybrid" && scope.size && published(dir, "vectors") && process.env.EXO_CF_ACCOUNT_ID
+        ? find(
+            index,
+            text,
+            mode,
+            filters,
+            top,
+            scope,
+            await semantic(index, retrieve([text], "queries"), scope, filters, Math.max(top * 5, 50)).catch(() => undefined)
+          )
+        : find(index, text, mode, filters, top, scope)
   if (v.json) return print({ generation: stats.id, ...results })
   const { entities, entityCount, claims, hits } = results
   if (!entities.length && !claims.length && !hits.length) return "Nothing found."

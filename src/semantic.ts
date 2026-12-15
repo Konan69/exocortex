@@ -83,10 +83,20 @@ function dotProducts(values: Float32Array, query: Float32Array, order: number[])
   return scores
 }
 
+const opened = new WeakMap<Index, { directory: string; data: ReturnType<typeof open> }>()
+
+function load(index: Index, directory: string) {
+  const cached = opened.get(index)
+  if (cached?.directory === directory) return cached.data
+  const data = open(directory)
+  opened.set(index, { directory, data })
+  return data
+}
+
 export async function semantic(index: Index, request: Promise<number[][]>, scope: Set<string>, filters: Filters, top: number) {
   const directory = published(index.dir, "vectors")
   if (!directory) throw Error("Run exo embed for semantic search on this generation")
-  const { vectors, info } = open(directory)
+  const { vectors, info } = load(index, directory)
   const order: number[] = []
   for (const [i, doc] of index.docs.entries()) {
     if (!scope.has(doc.id)) continue

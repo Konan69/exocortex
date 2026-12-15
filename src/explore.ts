@@ -105,6 +105,7 @@ export function walk(index: Index, name: string, hops: number, to: string | unde
 
 export function context(content: string, at: number, through = at) {
   if (at < 0 || at >= content.length) throw Error("Offset outside source")
+  const spanEnd = Math.max(at, Math.min(through, content.length))
   const heading = content.slice(0, at).match(/^#{1,6}[ \t]+.+$/gm)?.at(-1)
   let start = 0, previous = 0, end = content.length
   let enclosingEnd = false
@@ -113,13 +114,32 @@ export function context(content: string, at: number, through = at) {
     if (position <= at) {
       start = previous
       previous = position
-    } else if (position >= through) {
+    } else if (position >= spanEnd) {
       if (enclosingEnd) {
         end = position
         break
       }
       enclosingEnd = true
     }
+  }
+  const beforeLimit = 600, afterLimit = 1200
+  if (at - start > beforeLimit) {
+    start = at - beforeLimit
+    const space = content.slice(start, at).match(/\s+/u)
+    if (space) start += space.index! + space[0].length
+    else if (start > 0 && content.charCodeAt(start) >= 0xdc00 && content.charCodeAt(start) <= 0xdfff) start--
+  }
+  if (end - spanEnd > afterLimit) {
+    end = Math.min(content.length, spanEnd + afterLimit)
+    let snapped = false
+    for (let i = end - 1; i > spanEnd; i--) {
+      if (/\s/u.test(content[i]!)) {
+        end = i
+        snapped = true
+        break
+      }
+    }
+    if (!snapped && end < content.length && content.charCodeAt(end - 1) >= 0xd800 && content.charCodeAt(end - 1) <= 0xdbff) end++
   }
   return { start, end, heading, content: content.slice(start, end) }
 }
@@ -156,7 +176,7 @@ function lexical(index: Index, query: string, scope: Set<string>, mode: string, 
   const documents = new Map<number, number>(),
     statements = new Map<number, number>()
   const locations = new Map<number, { start: number; idf: number }>()
-  const score = (rows: Uint32Array | number[], match: "term" | "adjacent" | "alias" = "term", pairWeight = 1) => {
+  const score = (rows: Uint32Array | number[], match: "term" | "exact" | "adjacent" | "phrase" | "alias" = "term", mult = 1) => {
     const df = [0, 0, 0, 0]
     const sources = new Set<number>()
     for (let p = 0; p < rows.length; p += 4) {
@@ -180,8 +200,13 @@ function lexical(index: Index, query: string, scope: Set<string>, mode: string, 
       }
       const length = lengths[field]!
       const idf = Math.log((length.length + 1) / (df[field]! + 0.5))
-      const confidence = match === "adjacent" ? rarity * pairWeight : idf
-      const weight = hybrid && field < 2 && match !== "adjacent" ? rarity * idf : confidence
+      const confidence = match === "adjacent" || match === "phrase" ? rarity * mult : match === "exact" ? idf * 1.05 : idf
+      const weight =
+        hybrid && field < 2 && match !== "adjacent" && match !== "phrase"
+          ? rarity * idf * mult
+          : match === "exact"
+            ? idf * mult
+            : confidence
       const value = (weight * count * (k1 + 1)) / (count + k1 * (1 - b + (b * length[i]!) / means[field]!))
       if ((field === 0 || field === 3) && confidence > (locations.get(i)?.idf ?? -Infinity)) locations.set(i, { start: rows[p + 3]!, idf: confidence })
       const scores = field === 2 ? statements : documents
@@ -190,29 +215,36 @@ function lexical(index: Index, query: string, scope: Set<string>, mode: string, 
     return { sourceMatched, absence: 1 - sources.size / index.docs.length }
   }
   const tokens = words(query)
-  const bounds = (key: string) => (withClaims ? index.term("#" + key) : undefined) ?? index.term(key)
   const unresolved: string[] = []
   const absence = new Map<string, number>()
   for (const word of new Set(tokens)) {
     const key = withClaims ? rootWord(word) : word
-    if (absence.has(key)) continue
-    const row = bounds(key)
-    const result = row && score(data.subarray(...row))
-    if (result) absence.set(key, result.absence)
-    if (!result?.sourceMatched) unresolved.push(word)
+    const stemRow = withClaims ? index.term("#" + key) : undefined
+    const exactRow = index.term(word)
+    if (!absence.has(key)) {
+      const row = stemRow ?? index.term(key)
+      const result = row && score(data.subarray(...row))
+      if (result) absence.set(key, result.absence)
+      if (!result?.sourceMatched) unresolved.push(word)
+    }
+    if (stemRow && exactRow) score(data.subarray(...exactRow), "exact", 0.5)
   }
-  if (hybrid) {
-    const initials = tokens.map(t => t[0]).join("").toUpperCase()
-    if (tokens.length > 1 && matches.some(e => scopedIdentity(e, scope).aliases.includes(initials))) {
-      const acronym = rootWord(initials.toLowerCase())
-      const row = bounds(acronym)
-      if (row && !absence.has(acronym)) score(data.subarray(...row), "alias")
+  const phraseMatched = new Set<number>()
+  let uniqueDoc: number | undefined
+  if (hybrid || (mode === "text" && tokens.length > 1)) {
+    if (hybrid) {
+      const initials = tokens.map(t => t[0]).join("").toUpperCase()
+      if (tokens.length > 1 && matches.some(e => scopedIdentity(e, scope).aliases.includes(initials))) {
+        const acronym = rootWord(initials.toLowerCase())
+        const row = index.term("#" + acronym) ?? index.term(acronym)
+        if (row && !absence.has(acronym)) score(data.subarray(...row), "alias")
+      }
     }
     let ordinal = 0
     const ends = index.docs.flatMap(doc => [(ordinal += doc.titleLength), (ordinal += doc.length)])
     const pairs = new Set<string>()
-    let prefixEnds = new Set<number>()
-    const phraseDocs = new Set<number>()
+    let prefixEnds = new Map<number, number>()
+    const phraseDocs = new Map<number, { count: number; start: number }>()
     const adjacent = (a: string, b: string, at = 0) => {
       const compound = at === 0
       const left = index.term("@" + rootWord(a))
@@ -223,7 +255,7 @@ function lexical(index: Index, query: string, scope: Set<string>, mode: string, 
       }
       const key = left[0] + ":" + right[0]
       if (compound && pairs.has(key)) return
-      const extended = new Set<number>()
+      const extended = new Map<number, number>()
       const rows: number[] = []
       let field = 0, last = -1
       for (let i = left[0], j = right[0]; i < left[1] && j < right[1]; ) {
@@ -235,10 +267,17 @@ function lexical(index: Index, query: string, scope: Set<string>, mode: string, 
         if (data[j] === next) {
           while (ends[field]! < next) field++
           if (next < ends[field]!) {
-            if (!compound && field % 2 && (at === 1 || prefixEnds.has(next - 1))) {
-              const doc = Math.floor(field / 2)
-              if (at < tokens.length - 1) extended.add(next)
-              else if (documents.has(doc)) phraseDocs.add(doc)
+            if (!compound && field % 2) {
+              const phraseStart = at === 1 ? data[i + 1]! : prefixEnds.get(next - 1)
+              if (phraseStart !== undefined) {
+                const doc = Math.floor(field / 2)
+                if (at < tokens.length - 1) extended.set(next, phraseStart)
+                else if (documents.has(doc)) {
+                  const prev = phraseDocs.get(doc)
+                  if (prev) prev.count++
+                  else phraseDocs.set(doc, { count: 1, start: phraseStart })
+                }
+              }
             }
             if (last === field) rows[rows.length - 2]!++
             else rows.push(1 - (field % 2), Math.floor(field / 2), 1, data[i + 1]!)
@@ -248,41 +287,54 @@ function lexical(index: Index, query: string, scope: Set<string>, mode: string, 
         i += 2
       }
       prefixEnds = extended
-      if (pairs.has(key)) return
+      if (!hybrid || pairs.has(key)) return
       pairs.add(key)
-      const pairWeight = compound || matches.length ? 1 : absence.get(rootWord(a))! * absence.get(rootWord(b))!
+      const pairWeight = compound || matches.length ? 1 : (absence.get(rootWord(a)) ?? 0) * (absence.get(rootWord(b)) ?? 0)
       score(rows, compound ? "term" : "adjacent", pairWeight)
     }
     for (let i = 1; i < tokens.length; i++) adjacent(tokens[i - 1]!, tokens[i]!, i)
-    const candidateBytes = [...phraseDocs].reduce((sum, i) => {
-      const [start, end] = index.docs[i]!.record
-      return sum + end - start
-    }, 0)
-    if (phraseDocs.size === 1 || (candidateBytes > 0 && candidateBytes <= 8 * 1024 * 1024)) {
-      const exact = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])${RegExp.escape(query.trim())}(?![\\p{L}\\p{N}\\p{M}])`, "iu")
-      let unique: { doc: number; start: number } | undefined
-      for (const doc of phraseDocs) {
-        const start = index.record(doc).source.content.search(exact)
-        if (start < 0) continue
-        if (unique) {
-          unique = undefined
-          break
-        }
-        unique = { doc, start }
+    if (phraseDocs.size > 0) {
+      const phraseRows: number[] = []
+      for (const [doc, info] of phraseDocs) {
+        phraseRows.push(0, doc, info.count, info.start)
+        phraseMatched.add(doc)
+        locations.set(doc, { start: info.start, idf: Infinity })
       }
-      if (unique) {
-        let best = 0
-        for (const score of documents.values()) best = Math.max(best, score)
-        documents.set(unique.doc, documents.get(unique.doc)! + best)
-        locations.set(unique.doc, { start: unique.start, idf: Infinity })
+      score(phraseRows, "phrase", 2)
+      const candidateBytes = [...phraseDocs.keys()].reduce((sum, i) => {
+        const [start, end] = index.docs[i]!.record
+        return sum + end - start
+      }, 0)
+      if (phraseDocs.size === 1 || (candidateBytes > 0 && candidateBytes <= 8 * 1024 * 1024)) {
+        const exact = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])${RegExp.escape(query.trim())}(?![\\p{L}\\p{N}\\p{M}])`, "iu")
+        let unique: { doc: number; start: number } | undefined
+        for (const doc of phraseDocs.keys()) {
+          const start = index.record(doc).source.content.search(exact)
+          if (start < 0) continue
+          locations.set(doc, { start, idf: Infinity })
+          if (unique) {
+            unique = undefined
+            break
+          }
+          unique = { doc, start }
+        }
+        if (unique) {
+          let best = 0
+          for (const score of documents.values()) best = Math.max(best, score)
+          documents.set(unique.doc, documents.get(unique.doc)! + best)
+          locations.set(unique.doc, { start: unique.start, idf: Infinity })
+          uniqueDoc = unique.doc
+        }
       }
     }
-    for (const token of unresolved) {
-      if (!/^\p{L}+$/u.test(token)) continue
-      for (let j = 1; j < token.length; j++) adjacent(token.slice(0, j), token.slice(j))
+    if (hybrid) {
+      for (const token of unresolved) {
+        if (!/^\p{L}+$/u.test(token)) continue
+        for (let j = 1; j < token.length; j++) adjacent(token.slice(0, j), token.slice(j))
+      }
     }
   }
-  return { documents, statements, locations }
+  return { documents, statements, locations, phraseMatched, uniqueDoc }
 }
 
 export function sourceResult(doc: Document, score: number) {
@@ -300,14 +352,29 @@ export function sourceResult(doc: Document, score: number) {
 
 export const ordered = (m: Map<number, number>) => [...m].sort((a, b) => b[1] - a[1] || a[0] - b[0])
 
-export function find(index: Index, query: string, mode: string, filters: Filters, top: number, scope = select(index, filters)) {
+export type SemanticResults = {
+  claims: Array<Fact & { score: number }>
+  hits: Array<ReturnType<typeof sourceResult> & { match: string; claim?: Fact; start?: number }>
+}
+
+export function find(
+  index: Index,
+  query: string,
+  mode: string,
+  filters: Filters,
+  top: number,
+  scope = select(index, filters),
+  semanticData?: SemanticResults
+) {
   const matches = mode === "text" ? [] : resolve(index, query, scope, filters.type)
-  const { documents, statements, locations } =
+  const { documents, statements, locations, phraseMatched, uniqueDoc } =
     mode === "graph"
       ? {
           documents: new Map<number, number>(),
           statements: new Map<number, number>(),
           locations: new Map<number, { start: number; idf: number }>(),
+          phraseMatched: new Set<number>(),
+          uniqueDoc: undefined as number | undefined,
         }
       : lexical(index, query, scope, mode, matches)
   const constrained = filters.entity && new Set(resolve(index, filters.entity, scope).map(e => e.entityId))
@@ -339,28 +406,91 @@ export function find(index: Index, query: string, mode: string, filters: Filters
       if (scope.has(d.id) && (witnesses.has(i) || mentions.has(d.id))) documents.set(i, witnesses.has(i) ? 1 : 0)
     }
   const entities = ranked.slice(0, top).map(({ e }) => describe(index, e, scope))
-  const claims = []
+  const lexicalClaims: Array<Fact & { score: number }> = []
+  const claimPool = semanticData && mode === "hybrid" ? Math.max(top * 3, 30) : top
   for (const [i, score] of ordered(statements)) {
     const c = index.fact(i)
     if (!allowed(c)) continue
-    claims.push({ ...c, score })
-    if (claims.length >= top) break
+    lexicalClaims.push({ ...c, score })
+    if (lexicalClaims.length >= claimPool) break
   }
-  const hits =
-    mode === "claims"
-      ? claims.map(c => ({
-          ...sourceResult(index.docs[index.factDoc(index.claimId(c.id)!)]!, c.score),
-          match: "claim",
-          claim: c,
-          start: c.evidence[0]!.start,
-        }))
-      : ordered(documents)
-          .slice(0, top)
-          .map(([i, score]) => {
-            const loc = locations.get(i)
-            const edge = witnesses.get(i)
-            const match = mode === "graph" ? (edge ? "claim" : "mention") : loc ? "text" : "title"
-            return { ...sourceResult(index.docs[i]!, score), match, start: edge?.evidence[0]?.start ?? loc?.start ?? mentions.get(index.docs[i]!.id), claim: edge }
-          })
+  let claims = lexicalClaims
+  if (semanticData && mode === "hybrid") {
+    const fusedClaims = new Map<string, { claim: Fact; score: number }>()
+    const maxLexClaim = lexicalClaims[0]?.score || 1
+    for (const c of lexicalClaims) fusedClaims.set(c.id, { claim: c, score: c.score / maxLexClaim })
+    const claimFloor = 0.5
+    const maxSemClaim = semanticData.claims[0]?.score ?? 0
+    if (maxSemClaim > claimFloor) {
+      const conf = Math.pow(Math.min(1, (maxSemClaim - claimFloor) / (0.78 - claimFloor)), 1.5)
+      for (const c of semanticData.claims) {
+        if (c.score <= claimFloor) continue
+        const contrib = 1.2 * conf * Math.pow(c.score / maxSemClaim, 3)
+        const prev = fusedClaims.get(c.id)
+        fusedClaims.set(c.id, { claim: prev?.claim ?? c, score: (prev?.score ?? 0) + contrib })
+      }
+    }
+    claims = [...fusedClaims.values()]
+      .sort((a, b) => b.score - a.score || a.claim.id.localeCompare(b.claim.id))
+      .slice(0, top)
+      .map(({ claim, score }) => ({ ...claim, score }))
+  }
+  let hits
+  if (mode === "claims") {
+    hits = claims.map(c => ({
+      ...sourceResult(index.docs[index.factDoc(index.claimId(c.id)!)]!, c.score),
+      match: "claim",
+      claim: c,
+      start: c.evidence[0]!.start,
+    }))
+  } else if (semanticData && mode === "hybrid") {
+    const lexOrder = ordered(documents)
+    const lexPool = Math.max(top * 5, 100)
+    const maxLex = lexOrder[0]?.[1] || 1
+    const lexNorm = new Map<number, number>()
+    const fused = new Map<number, number>()
+    for (const [doc, sc] of lexOrder.slice(0, lexPool)) {
+      const norm = sc / maxLex
+      lexNorm.set(doc, norm)
+      fused.set(doc, norm)
+    }
+    const semByDoc = new Map<number, { hit: SemanticResults["hits"][number]; contrib: number }>()
+    const semFloor = 0.53
+    const maxSem = semanticData.hits[0]?.score ?? 0
+    if (maxSem > semFloor) {
+      const idToDoc = new Map(index.docs.map((d, i) => [d.id, i]))
+      const conf = Math.pow(Math.min(1, (maxSem - semFloor) / (0.8 - semFloor)), 2)
+      const sw = (matches.length > 0 ? 0.48 : 1.2) * conf
+      for (const h of semanticData.hits) {
+        if (h.score <= semFloor) continue
+        const doc = idToDoc.get(h.documentId)
+        if (doc === undefined) continue
+        const contrib = sw * Math.pow(h.score / maxSem, 4)
+        fused.set(doc, (fused.get(doc) ?? 0) + contrib)
+        semByDoc.set(doc, { hit: h, contrib })
+      }
+    }
+    if (uniqueDoc !== undefined) fused.set(uniqueDoc, (fused.get(uniqueDoc) ?? 0) + 10)
+    hits = ordered(fused)
+      .slice(0, top)
+      .map(([i, score]) => {
+        const loc = locations.get(i)
+        const semInfo = semByDoc.get(i)
+        if (!phraseMatched.has(i) && semInfo && semInfo.hit.match === "claim" && (!loc || semInfo.contrib >= (lexNorm.get(i) ?? 0) * 0.4)) {
+          return { ...sourceResult(index.docs[i]!, score), match: "claim", start: semInfo.hit.start, claim: semInfo.hit.claim }
+        }
+        const match = loc ? "text" : semInfo ? semInfo.hit.match : "title"
+        return { ...sourceResult(index.docs[i]!, score), match, start: loc?.start ?? semInfo?.hit.start, claim: undefined }
+      })
+  } else {
+    hits = ordered(documents)
+      .slice(0, top)
+      .map(([i, score]) => {
+        const loc = locations.get(i)
+        const edge = witnesses.get(i)
+        const match = mode === "graph" ? (edge ? "claim" : "mention") : loc ? "text" : "title"
+        return { ...sourceResult(index.docs[i]!, score), match, start: edge?.evidence[0]?.start ?? loc?.start ?? mentions.get(index.docs[i]!.id), claim: edge }
+      })
+  }
   return { entities, entityCount: matches.length, claims, hits }
 }
