@@ -2,17 +2,54 @@
 import { basename, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Client, g, IndexSpec, parseJson, readBatch, type ReadBatch, type WriteBatch, writeBatch } from "@helix-db/helix-db"
-import { Context, Effect, Layer, Schedule, Schema, Semaphore } from "effect"
+import { Context, Effect, Exit, Layer, Match, Schedule, Schema, Semaphore } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Settings } from "./config.ts"
 
-export class HelixError extends Schema.TaggedError<HelixError, { readonly brand: unique symbol }>()("HelixError", {
-  query: Schema.String,
-  /** HTTP status; absent for transport and decode failures */
-  status: Schema.optional(Schema.Number),
-  message: Schema.String,
-}) {}
+const describe = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
+
+export class HelixUnavailable extends Schema.TaggedError<HelixUnavailable, { readonly brand: unique symbol }>()("HelixUnavailable", {
+  query: Schema.String, cause: Schema.Defect(),
+}) {
+  override get message() {
+    return `Helix did not answer ${this.query}: ${describe(this.cause)}`
+  }
+}
+
+export class HelixHttp extends Schema.TaggedError<HelixHttp, { readonly brand: unique symbol }>()("HelixHttp", {
+  query: Schema.String, status: Schema.Int, body: Schema.String,
+}) {
+  override get message() {
+    return `Helix answered ${this.query} with HTTP ${this.status}: ${this.body}`
+  }
+}
+
+export class HelixDecode extends Schema.TaggedError<HelixDecode, { readonly brand: unique symbol }>()("HelixDecode", {
+  query: Schema.String, cause: Schema.Defect(),
+}) {
+  override get message() {
+    return `Helix answered ${this.query} with an unreadable response: ${describe(this.cause)}`
+  }
+}
+
+export class IndexBlocked extends Schema.TaggedError<IndexBlocked, { readonly brand: unique symbol }>()("IndexBlocked", {
+  index: Schema.String, status: Schema.String, detail: Schema.String,
+}) {
+  override get message() {
+    return `Helix index ${this.index} is ${this.status}: ${this.detail}`
+  }
+}
+
+export class HelixStartFailed extends Schema.TaggedError<HelixStartFailed, { readonly brand: unique symbol }>()("HelixStartFailed", {
+  url: Schema.String, detail: Schema.String,
+}) {
+  override get message() {
+    return `Helix did not start on ${this.url}: ${this.detail}. Fix: see \`helix logs dev\``
+  }
+}
+
+export type HelixError = HelixUnavailable | HelixHttp | HelixDecode | IndexBlocked | HelixStartFailed
 
 
 const INDEXES: ReadonlyArray<readonly [string, IndexSpec]> = [
@@ -32,8 +69,14 @@ const INDEXES: ReadonlyArray<readonly [string, IndexSpec]> = [
 const IndexReceipts = Schema.Record(Schema.String, Schema.Struct({ kind: Schema.String, operation_id: Schema.optional(Schema.String) }))
 
 /** Helix is one writer: a busy writer answers 409; the server and transport fail transiently. */
-const isTransient = (error: HelixError) =>
-  error.status === undefined || error.status === 409 || error.status === 429 || error.status >= 500
+const isTransient = Match.type<HelixError>().pipe(Match.tagsExhaustive({
+  HelixUnavailable: () => true,
+  HelixHttp: ({ status }) => status === 409 || status === 429 || status >= 500,
+  HelixDecode: () => false,
+  IndexBlocked: () => false,
+  HelixStartFailed: () => false,
+}))
+const successOnly = <A, E>(exit: Exit.Exit<A, E>) => Exit.isSuccess(exit) ? "Infinity" : 0
 
 export class Helix extends Context.Service<Helix, {
   readonly read: <S extends Schema.Top>(
@@ -67,15 +110,20 @@ export class Helix extends Context.Service<Helix, {
       await reader?.then(client => client.close(), () => undefined)
       await writable?.then(client => client.close(), () => undefined)
     }))
+    // A failed open is forgotten, so the next query opens again.
+    const open = (connect: Promise<Client>, forget: () => void) => {
+      connect.catch(forget)
+      return connect
+    }
     const local = (path: string, query: string, batch: ReadBatch | WriteBatch, write: boolean) =>
       Effect.tryPromise({
         try: async () => {
           const source = { kind: "disk", root: dirname(path), database: basename(path) } as const
-          if (write) writable ??= Client.embedded(source)
-          const client = await (writable ?? (reader ??= Client.embeddedReader(source)))
+          if (write) writable ??= open(Client.embedded(source), () => { writable = undefined })
+          const client = await (writable ?? (reader ??= open(Client.embeddedReader(source), () => { reader = undefined })))
           return new TextDecoder().decode(await client.query(batch.toQueryRequest({ queryName: query })).sendBytes())
         },
-        catch: cause => new HelixError({ query, message: String(cause) }),
+        catch: cause => new HelixUnavailable({ query, cause }),
       })
 
     const reachable = http.get(settings.helixUrl).pipe(
@@ -91,14 +139,14 @@ export class Helix extends Context.Service<Helix, {
       yield* Effect.logInfo("Helix is down; running `helix start dev`")
       yield* spawner.exitCode(
         ChildProcess.make("helix", ["start", "dev", "--quiet"], { cwd: settings.root, extendEnv: true, env: { DO_NOT_TRACK: "1" } }),
-      ).pipe(Effect.mapError((cause) => new HelixError({ query: "helix start dev", message: String(cause) })))
+      ).pipe(Effect.mapError((cause) => new HelixStartFailed({ url: settings.helixUrl, detail: `\`helix start dev\` failed: ${describe(cause)}` })))
       const up = yield* reachable.pipe(
         Effect.repeat({ schedule: Schedule.spaced("500 millis"), until: (ok) => ok }),
         Effect.timeoutOrElse({ duration: "60 seconds", orElse: () => Effect.succeed(false) }),
       )
-      if (!up) return yield* new HelixError({ query: "helix start dev", message: `Helix did not answer on ${settings.helixUrl} within 60 s; see \`helix logs dev\`` })
+      if (!up) return yield* new HelixStartFailed({ url: settings.helixUrl, detail: "no answer within 60 s" })
     })
-    const ensureUp = yield* Effect.cached(start)
+    const ensureUp = yield* Effect.cachedWithTTL(start, successOnly)
 
     const post = (query: string, body: string, headers: Record<string, string>, path = "/v2/query") =>
       Effect.gen(function*() {
@@ -108,9 +156,9 @@ export class Helix extends Context.Service<Helix, {
             HttpClientRequest.setHeaders({ "content-type": "application/json", ...headers }),
             HttpClientRequest.bodyText(body, "application/json"),
           ),
-        ).pipe(Effect.mapError((cause) => new HelixError({ query, message: String(cause) })))
-        const text = yield* response.text.pipe(Effect.mapError((cause) => new HelixError({ query, message: String(cause) })))
-        if (response.status >= 300) return yield* new HelixError({ query, status: response.status, message: text.slice(0, 300) })
+        ).pipe(Effect.mapError((cause) => new HelixUnavailable({ query, cause })))
+        const text = yield* response.text.pipe(Effect.mapError((cause) => new HelixUnavailable({ query, cause })))
+        if (response.status >= 300) return yield* new HelixHttp({ query, status: response.status, body: text.slice(0, 300) })
         return text
       }).pipe(Effect.retry({ schedule: Schedule.exponential("600 millis"), times: 8, while: isTransient }))
 
@@ -119,10 +167,9 @@ export class Helix extends Context.Service<Helix, {
         // Parse large text fields natively. Only oversized integers need Helix's lossless decoder.
         try: () => JSON.parse(text, (_, value, context?: { source: string }) =>
           typeof value === "number" && Math.abs(value) > Number.MAX_SAFE_INTEGER && context ? parseJson(context.source) : value),
-        catch: (cause) => new HelixError({ query, message: `not JSON: ${String(cause)}` }),
+        catch: (cause) => new HelixDecode({ query, cause }),
       }).pipe(
-        Effect.flatMap(Schema.decodeUnknownEffect(schema)),
-        Effect.mapError((cause) => cause instanceof HelixError ? cause : new HelixError({ query, message: String(cause) })),
+        Effect.flatMap(value => Schema.decodeUnknownEffect(schema)(value).pipe(Effect.mapError((cause) => new HelixDecode({ query, cause })))),
       )
 
     const send = (query: string, batch: WriteBatch, durable: boolean) =>
@@ -152,7 +199,7 @@ export class Helix extends Context.Service<Helix, {
         }
         if (jobs.length) {
           const states = yield* read("index_progress", pending.returning(jobs), Schema.Record(Schema.String, Schema.Struct({ status: Schema.String, message: Schema.optional(Schema.NullOr(Schema.String)), blocker_code: Schema.optional(Schema.String) })))
-          for (const [name, state] of Object.entries(states)) if (state.status === "blocked" || state.status === "aborted") return yield* new HelixError({ query: "ensure_indexes", message: `${name}: ${state.status}: ${state.blocker_code ?? state.message ?? "inspect the index operation"}` })
+          for (const [name, state] of Object.entries(states)) if (state.status === "blocked" || state.status === "aborted") return yield* new IndexBlocked({ index: name, status: state.status, detail: state.blocker_code ?? state.message ?? "inspect the index operation" })
         }
         if (attempt % 5 === 0) yield* Effect.logInfo(`waiting for indexes: ${building.join(", ")}`)
         yield* Effect.sleep("3 seconds")
@@ -167,7 +214,7 @@ export class Helix extends Context.Service<Helix, {
       write,
       writeReturning,
       raw,
-      ensureIndexes: yield* Effect.cached(ensureIndexes),
+      ensureIndexes: yield* Effect.cachedWithTTL(ensureIndexes, successOnly),
     })
   }))
 }

@@ -1,6 +1,6 @@
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises"
 import { basename, join } from "node:path"
-import { Console, Effect, Result, Schema } from "effect"
+import { Console, Effect, Match, Result, Schema } from "effect"
 import { Decision } from "effect/ai"
 import { Models } from "./ai.ts"
 import { Settings } from "./config.ts"
@@ -170,7 +170,7 @@ export const extract = Effect.fn("extract")(function*(source: Source, inputBytes
     const localEntities = proposed.entities.map(entity => ({ ...entity, id: key(entity.id) }))
     entities.push(...localEntities)
     const localClaims = proposed.claims.map(claim => ({ ...claim, id: key(claim.id), subject: key(claim.subject),
-      object: claim.object.kind === "entity" ? { kind: "entity" as const, id: key(claim.object.id) } : claim.object,
+      object: Match.value(claim.object).pipe(Match.discriminatorsExhaustive("kind")({ entity: ({ id }) => ({ kind: "entity" as const, id: key(id) }), value: object => object })),
     }))
     claims.push(...localClaims)
     for (const [prefix, observations] of [["entity", localEntities], ["claim", localClaims]] as const) {
@@ -180,7 +180,7 @@ export const extract = Effect.fn("extract")(function*(source: Source, inputBytes
     const candidates = [
       ...localEntities.map(entity => ({ id: `entity:${entity.id}`, observation: entity, endpoints: [] })),
       ...localClaims.map(claim => ({ id: `claim:${claim.id}`, observation: claim,
-        endpoints: (claim.object.kind === "entity" ? [claim.subject, claim.object.id] : [claim.subject]).map(id => byId.get(id)!),
+        endpoints: Match.value(claim.object).pipe(Match.discriminatorsExhaustive("kind")({ entity: ({ id }) => [claim.subject, id], value: () => [claim.subject] })).map(id => byId.get(id)!),
       })),
     ]
     const questions = yield* checked(() => candidates.map(({ id, observation, endpoints }) => ({
@@ -260,7 +260,7 @@ export const draftOntology = Effect.fn("draftOntology")(function*(records: Reado
   const predicates = [...new Set(records.flatMap(record => record.extraction.claims.map(claim => {
     const object = claim.object
     return JSON.stringify({ predicate: claim.predicate, from: record.extraction.entities.find(entity => entity.id === claim.subject)?.kind,
-      to: object.kind === "value" ? "value" : record.extraction.entities.find(entity => entity.id === object.id)?.kind })
+      to: Match.value(object).pipe(Match.discriminatorsExhaustive("kind")({ entity: ({ id }) => record.extraction.entities.find(entity => entity.id === id)?.kind, value: () => "value" })) })
   })))].sort().map(value => JSON.parse(value))
   const models = yield* Models
   const { inputBytes } = yield* models.capacity

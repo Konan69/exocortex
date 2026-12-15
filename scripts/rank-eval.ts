@@ -64,7 +64,7 @@ const program = Effect.gen(function*() {
   const baselineLabel = baselineAt >= 0 ? own[baselineAt + 1] : undefined
 
   const goldAt = own.indexOf("--gold")
-  const files = goldAt >= 0 ? [own[goldAt + 1]!] : ["gold", "passages"].map(name => join(ROOT, `fixtures/eval/${name}.jsonl`))
+  const files = goldAt >= 0 ? [own[goldAt + 1]!] : [join(ROOT, "fixtures/eval/gold.jsonl")]
   const inputs = yield* Effect.forEach(files, file => fs.readFileString(file))
   const lines = inputs.join("\n").split("\n").filter(line => line.trim())
   const golds = yield* Effect.forEach(lines, (line) => Schema.decodeUnknownEffect(Schema.fromJsonString(Gold))(line))

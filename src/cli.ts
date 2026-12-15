@@ -19,9 +19,7 @@ const print = (value: unknown) => Console.log(JSON.stringify(value, null, 2))
 const generationOf = (id: Option.Option<string>) => Option.match(id, { onSome: Effect.succeed, onNone: () => Graph.activeGeneration })
 const recordsDir = Effect.gen(function*() {
   const settings = yield* Settings
-  const tenant = process.env.EXO_TENANT
-  if (!tenant) return yield* Effect.fail(new Error("EXO_TENANT is required"))
-  return join(settings.root, ".exo", digest(tenant), "extractions")
+  return join(settings.root, ".exo", digest(yield* Graph.tenant), "extractions")
 })
 
 const extractCommand = Command.make("extract", { directory }, ({ directory }) => Effect.gen(function*() {
@@ -36,9 +34,9 @@ const rebalanceCommand = Command.make("rebalance", { directory, ontology: Flag.F
   yield* Graph.build(records, definition)
 })).pipe(Command.withDescription("Rebuild the supplied complete corpus into an isolated generation; does not activate"))
 
-const ingestCommand = Command.make("ingest", { directory, ontology: Flag.String("ontology").pipe(Flag.optional), replace: Flag.Boolean("replace").pipe(Flag.withDefault(false)) }, input => Effect.gen(function*() {
+const ingestCommand = Command.make("ingest", { directory, ontology: Flag.File("ontology", { mustExist: true }).pipe(Flag.optional), replace: Flag.Boolean("replace").pipe(Flag.withDefault(false)) }, input => Effect.gen(function*() {
   const current = yield* Graph.currentGeneration()
-  const previous = current ? { generation: yield* Graph.loadGeneration(current), records: yield* Graph.generationRecords(current) } : undefined
+  const previous = Option.isSome(current) ? { generation: yield* Graph.loadGeneration(current.value), records: yield* Graph.generationRecords(current.value) } : undefined
   const old = previous?.records ?? []
   const sources = yield* sourcesIn(input.directory)
   for (const source of sources) {
@@ -52,7 +50,7 @@ const ingestCommand = Command.make("ingest", { directory, ontology: Flag.String(
   const combined = new Map(old.map(record => [record.source.id, record]))
   fresh.forEach(record => combined.set(record.source.id, record))
   const next = yield* Graph.build([...combined.values()], definition, { previous })
-  yield* Graph.activate(next.id, current ?? null)
+  yield* Graph.activate(next.id, Option.getOrNull(current))
 })).pipe(Command.withDescription("Extract, map and verify documents, then activate the merged corpus"))
 
 const mapCommand = Command.make("map", { directory, ontology: Flag.File("ontology", { mustExist: true }) }, ({ directory, ontology }) => Effect.gen(function*() {
@@ -71,7 +69,7 @@ const reviseCommand = Command.make("revise", { ontology: Flag.File("ontology", {
 const ontologyCommand = Command.make("ontology").pipe(Command.withSubcommands([draftCommand, reviseCommand]))
 
 const activateCommand = Command.make("activate", { generation: Argument.String("generation") }, input => Effect.gen(function*() {
-  yield* Graph.activate(input.generation, (yield* Graph.currentGeneration()) ?? null)
+  yield* Graph.activate(input.generation, Option.getOrNull(yield* Graph.currentGeneration()))
 }))
 const embedCommand = Command.make("embed", { generation: selected }, input => Effect.gen(function*() {
   const directory=yield* Graph.readGeneration(Option.getOrUndefined(input.generation))
@@ -94,18 +92,18 @@ const bookmarksCommand = Command.make("bookmarks", {
   if (input.graph && input.replace) return yield* Effect.fail(new Error("Run bookmarks --replace before bookmarks --graph"))
   const { rows, retired, skipped } = yield* readBookmarks(input)
   const current = yield* Graph.currentGeneration()
-  const canExtract = Boolean(process.env.OPENROUTER_API_KEY?.trim())
+  const canExtract = Option.isSome((yield* Settings).openRouterKey)
   const onlyBookmarks = input.dryRun || (input.graph && !canExtract)
-  const records = current ? yield* Graph.generationRecords(current, onlyBookmarks ? { kinds: ["x_bookmark"], sources: [], documents: [] } : undefined) : []
+  const records = Option.isSome(current) ? yield* Graph.generationRecords(current.value, onlyBookmarks ? { kinds: ["x_bookmark"], sources: [], documents: [] } : undefined) : []
   const combined = new Map(records.map(record => [record.source.id, record]))
   if (input.graph) {
     const pending = records.filter(record => !hasExtraction(record) && rows.get(record.source.id)?.article)
     const selected = Option.isSome(input.limit) ? pending.slice(0, input.limit.value) : pending
-    if (!current || input.dryRun || !selected.length || !canExtract) {
+    if (Option.isNone(current) || input.dryRun || !selected.length || !canExtract) {
       yield* print({ pending: pending.length, selected: selected.length, extracted: 0 })
       return
     }
-    const generation = yield* Graph.loadGeneration(current)
+    const generation = yield* Graph.loadGeneration(current.value)
     const { records: extracted } = yield* extractCorpus(selected.map(record => record.source), yield* recordsDir)
     for (const record of extracted) combined.set(record.source.id, record)
     const next = yield* Graph.build([...combined.values()], generation.ontology, { previous: { generation, records } })
@@ -145,12 +143,12 @@ const bookmarksCommand = Command.make("bookmarks", {
   for (const { documentId } of retirements) combined.delete(documentId)
   yield* print({ bookmarks: rows.size, skipped, added, replaced, updatedMetadata, retired: retirements.length, dryRun: input.dryRun })
   if (input.dryRun || !(added || replaced || updatedMetadata || retirements.length)) return
-  if (!current) return yield* Effect.fail(new Error("Activate a corpus generation before importing bookmarks"))
-  const generation = yield* Graph.loadGeneration(current)
+  if (Option.isNone(current)) return yield* Effect.fail(new Error("Activate a corpus generation before importing bookmarks"))
+  const generation = yield* Graph.loadGeneration(current.value)
   const next = yield* Graph.build([...combined.values()], generation.ontology, {
     previous: { generation, records }, retired: retirements,
   })
-  yield* Graph.activate(next.id, current)
+  yield* Graph.activate(next.id, current.value)
 })).pipe(Command.withDescription("Import X bookmarks and extract pending article bookmarks"))
 
 const streamCommand = Command.make("stream", {}, () => stream).pipe(Command.withDescription("Send one JSON array of read command arguments per line. Returns one JSON result per line."))

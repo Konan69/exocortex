@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { Schema } from "effect"
+import { Match, Schema } from "effect"
 import { evidenceText, matchesEvidence, supplement } from "./source-text.ts"
 
 export const digest = (value: string) => createHash("sha256").update(value).digest("hex")
@@ -66,6 +66,7 @@ export const ClaimObject = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("entity"), id: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("value"), value: Schema.String }),
 ])
+export type ClaimObject = typeof ClaimObject.Type
 export const ExtractedClaim = Schema.Struct({
   id: Schema.String,
   subject: Schema.String,
@@ -175,7 +176,8 @@ export function validateExtraction(source: Source, extraction: Extraction): void
   for (const claim of extraction.claims) {
     if (!claim.id || claims.has(claim.id)) throw new Error("Duplicate or empty claim id")
     claims.add(claim.id)
-    if (!ids.has(claim.subject) || (claim.object.kind === "entity" && !ids.has(claim.object.id))) throw new Error("Claim references unknown entity")
+    const objectKnown = Match.value(claim.object).pipe(Match.discriminatorsExhaustive("kind")({ entity: ({ id }) => ids.has(id), value: () => true }))
+    if (!ids.has(claim.subject) || !objectKnown) throw new Error("Claim references unknown entity")
     if (!claim.quotes.length || claim.quotes.some(quote => !quote.trim() || !source.content.includes(quote))) throw new Error("Claim evidence absent from source")
   }
 }
@@ -221,6 +223,18 @@ export function validateOntology(ontology: Ontology): void {
   }
 }
 
+const RuleMatch = Schema.TaggedUnion({
+  Unsupported: {},
+  Matched: { name: Schema.String },
+  Ambiguous: {},
+  Unmatched: {},
+})
+type RuleMatch = typeof RuleMatch.Type
+const ruleMatch = (supported: boolean, matches: ReadonlyArray<{ readonly name: string }>): RuleMatch =>
+  !supported ? RuleMatch.cases.Unsupported.make({})
+    : matches.length === 1 ? RuleMatch.cases.Matched.make({ name: matches[0]!.name })
+    : matches.length ? RuleMatch.cases.Ambiguous.make({}) : RuleMatch.cases.Unmatched.make({})
+
 export function compileOntology(ontology: Ontology) {
   validateOntology(ontology)
   function rulesByLabel<T extends { readonly match: readonly string[] }>(rules: readonly T[]) {
@@ -239,16 +253,26 @@ export function compileOntology(ontology: Ontology) {
     const entities = record.extraction.entities.map(entity => {
       const matches = types.get(entity.kind) ?? []
       const supported = entityVerdicts.get(entity.id) === "supported"
-      return { id: entity.id, type: supported && matches.length === 1 ? matches[0]!.name : null, reason: !supported ? "Entity identity, aliases or description not supported" : matches.length === 1 ? "Matched extracted kind" : matches.length ? "Ambiguous type rules" : "No matching type rule" }
+      return RuleMatch.match(ruleMatch(supported, matches), {
+        Unsupported: () => ({ id: entity.id, type: null, reason: "Entity identity, aliases or description not supported" }),
+        Matched: ({ name }) => ({ id: entity.id, type: name, reason: "Matched extracted kind" }),
+        Ambiguous: () => ({ id: entity.id, type: null, reason: "Ambiguous type rules" }),
+        Unmatched: () => ({ id: entity.id, type: null, reason: "No matching type rule" }),
+      })
     })
     const typeOf = new Map(entities.map(entity => [entity.id, entity.type]))
     const verdicts = new Map(record.verdicts.map(verdict => [verdict.id, verdict.verdict]))
     const claims = record.extraction.claims.map(claim => {
       const from = typeOf.get(claim.subject)
-      const to = claim.object.kind === "value" ? "value" : typeOf.get(claim.object.id)
+      const to = Match.value(claim.object).pipe(Match.discriminatorsExhaustive("kind")({ entity: ({ id }) => typeOf.get(id), value: () => "value" }))
       const matches = (relations.get(claim.predicate) ?? []).filter(relation => from && to && relation.from.includes(from) && relation.to.includes(to))
       const supported = verdicts.get(claim.id) === "supported"
-      return { id: claim.id, relation: supported && matches.length === 1 ? matches[0]!.name : null, reason: !supported ? "Source verification did not support this claim" : matches.length === 1 ? "Matched predicate and endpoints" : matches.length ? "Ambiguous relation rules" : "No matching relation rule" }
+      return RuleMatch.match(ruleMatch(supported, matches), {
+        Unsupported: () => ({ id: claim.id, relation: null, reason: "Source verification did not support this claim" }),
+        Matched: ({ name }) => ({ id: claim.id, relation: name, reason: "Matched predicate and endpoints" }),
+        Ambiguous: () => ({ id: claim.id, relation: null, reason: "Ambiguous relation rules" }),
+        Unmatched: () => ({ id: claim.id, relation: null, reason: "No matching relation rule" }),
+      })
     })
     const mapping = { entities, claims }
     validateMapping(record, ontology, mapping)
@@ -270,7 +294,7 @@ function validateMapping(record: ExtractionRecord, ontology: Ontology, mapping: 
     if (verdicts.get(claim.id)?.verdict !== "supported") throw new Error("Mapping promoted an unsupported claim")
     const relation = ontology.relations.find(relation => relation.name === mapped.relation)
     const from = entities.get(claim.subject)?.type
-    const to = claim.object.kind === "value" ? "value" : entities.get(claim.object.id)?.type
+    const to = Match.value(claim.object).pipe(Match.discriminatorsExhaustive("kind")({ entity: ({ id }) => entities.get(id)?.type, value: () => "value" }))
     if (!relation || !from || !to || !relation.from.includes(from) || !relation.to.includes(to)) throw new Error("Mapped relation violates endpoint rules")
   }
 }

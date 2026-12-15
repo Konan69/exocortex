@@ -1,6 +1,6 @@
 import { BatchCondition, g, NodeRef, Predicate, PropertyProjection, readBatch, type WriteBatch, writeBatch } from "@helix-db/helix-db"
 import { randomUUID } from "node:crypto"
-import { Array as Arr, Console, Effect, Schema } from "effect"
+import { Array as Arr, Console, Effect, Match, Option, Schema } from "effect"
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { buildIndex, categoryKey as normalizeCategory, indexRoot, invalidate, openIndex, publish, published, type Fact, type Mention } from "./read-index.ts"
@@ -12,11 +12,15 @@ import { checked, io, judgeCandidates, readJSON, saveJSON } from "./extraction.t
 import { evidenceText } from "./source-text.ts"
 import { canonicalJSON, comparability, digest, entityKey, observationRevision, Evidence, ExtractedEntity, ExtractionRecord, GenerationRecord, hasExtraction, lookupName, compileOntology, Ontology, Retirement, Source, validateOntology, validateRecord, Verdict } from "./knowledge.ts"
 
-const tenant = () => {
-  const value = process.env.EXO_TENANT?.trim()
-  if (!value) throw new Error("EXO_TENANT is required")
-  return value
+export class MissingTenant extends Schema.TaggedError<MissingTenant, { readonly brand: unique symbol }>()("MissingTenant", {}) {
+  override get message() {
+    return "EXO_TENANT is required. Fix: set EXO_TENANT to the tenant whose corpus this command reads or writes"
+  }
 }
+export const tenant = Effect.gen(function*() {
+  const settings = yield* Settings
+  return yield* Option.match(settings.tenant, { onNone: () => Effect.fail(new MissingTenant()), onSome: Effect.succeed })
+})
 const props = (...names: string[]) => names.map(name => PropertyProjection.new(name))
 const Payload = Schema.Struct({ payload: Schema.String })
 const Rows = <S extends Schema.Top>(schema: S) => Schema.Struct({ rows: Schema.NullOr(Schema.Array(schema)) })
@@ -39,7 +43,7 @@ type ResolutionObservation = {
   source: Source
   entity: Pick<ExtractedEntity, "name" | "aliases" | "description" | "identifiers">
   evidence: ReadonlyArray<Evidence>
-  anchor?: string
+  anchor: Option.Option<string>
 }
 type ResolutionCandidate = {
   id: string
@@ -76,16 +80,18 @@ const reviewPages = (batch: WriteBatch, generation: Generation) => {
 
 export const currentGeneration = Effect.fn("currentGeneration")(function*() {
   const helix = yield* Helix
-  const data = yield* helix.read("active_generation", readBatch().varAs("rows", keyed("KnowledgeHead", tenant()).project(props("generation"))).returning(["rows"]), Rows(Head))
-  const head = data.rows?.[0]
-  return head?.generation
+  const data = yield* helix.read("active_generation", readBatch().varAs("rows", keyed("KnowledgeHead", yield* tenant).project(props("generation"))).returning(["rows"]), Rows(Head))
+  return Option.fromNullishOr(data.rows?.[0]?.generation)
 })
 
-export const activeGeneration = currentGeneration().pipe(Effect.flatMap(id => id ? Effect.succeed(id) : Effect.fail(new Error("No active knowledge generation. Run rebalance, inspect it, then activate it."))))
+export const activeGeneration = currentGeneration().pipe(Effect.flatMap(Option.match({
+  onNone: () => Effect.fail(new Error("No active knowledge generation. Run rebalance, inspect it, then activate it.")),
+  onSome: Effect.succeed,
+})))
 
 export const loadGeneration = Effect.fn("loadGeneration")(function*(id: string) {
   const helix = yield* Helix
-  const marker = keyed("KnowledgeGeneration", `${tenant()}:${id}`)
+  const marker = keyed("KnowledgeGeneration", `${yield* tenant}:${id}`)
   const data = yield* helix.read("generation", readBatch().varAs("rows", marker.project(props("payload")))
     .varAs("pages", marker.out("HAS_REVIEWS").hasLabel("KnowledgeReviewPage").project(props("index", "payload")))
     .returning(["rows", "pages"]), Schema.Struct({
@@ -108,7 +114,7 @@ export const loadGeneration = Effect.fn("loadGeneration")(function*(id: string) 
 const StoredSource = Schema.Struct({ documentId: Schema.String, title: Schema.String, payload: Schema.String })
 export const generationRecords = Effect.fn("generationRecords")(function*(generation: string, filters?: SourceFilters) {
   const helix = yield* Helix
-  const scope = Predicate.eq("scope", `${tenant()}:${generation}`)
+  const scope = Predicate.eq("scope", `${yield* tenant}:${generation}`)
   const sources = g().nWithLabelWhere("KnowledgeSource", filters ? Predicate.and([scope, ...sourcePredicates(filters)]) : scope)
   const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(GenerationRecord))
   const records: GenerationRecord[] = []
@@ -121,26 +127,24 @@ export const generationRecords = Effect.fn("generationRecords")(function*(genera
   return records
 })
 
-function identityAnchor(type: string, name: string, source: Source) {
-  if (type !== "Person" && type !== "Project") return
+function identityAnchor(type: string, name: string, source: Source): Option.Option<string> {
+  if (type !== "Person" && type !== "Project") return Option.none()
   const label = lookupName(name)
   const header = source.content.match(/^#[^\n]*\r?\n(?:\r?\n)?((?:- [^\n]+(?:\n|$))*)/)?.[1]
-  if (!header || !label) return
+  if (!header || !label) return Option.none()
   const field = (key: string) => lookupName(header.match(new RegExp("^- " + key + ": (.+)$", "m"))?.[1] ?? "")
   const org = field("Org")
-  if (type === "Project") {
-    if (org && field("Project") === label) return canonicalJSON(["project", org, label])
-    return
-  }
-  if (/\b(?:notetaker|note taker|transcriber|bot)\b/.test(label) || !/^\p{L}[\p{L}’'.-]+(?:\s+\p{L}[\p{L}’'.-]+)+$/u.test(label)) return
+  if (type === "Project") return org && field("Project") === label ? Option.some(canonicalJSON(["project", org, label])) : Option.none()
+  if (/\b(?:notetaker|note taker|transcriber|bot)\b/.test(label) || !/^\p{L}[\p{L}’'.-]+(?:\s+\p{L}[\p{L}’'.-]+)+$/u.test(label)) return Option.none()
   const host = URL.parse(source.url)?.hostname
   if (source.source === "youtube" && host === "www.youtube.com" && field("Speaker") === label && field("Channel") === label)
-    return canonicalJSON(["channel", label])
+    return Option.some(canonicalJSON(["channel", label]))
   if (source.kind === "blog_post" && host && field("Author") === label)
-    return canonicalJSON(["byline", host, label])
+    return Option.some(canonicalJSON(["byline", host, label]))
   if (org && ["meeting", "meeting-notes", "full-transcript", "recovered"].includes(source.kind)
     && field("Participants").split(/[,;]/).some(v => v.trim() === label))
-    return canonicalJSON(["roster", org, label])
+    return Option.some(canonicalJSON(["roster", org, label]))
+  return Option.none()
 }
 
 export function project(records: ReadonlyArray<ExtractionRecord>, ontology: Ontology, verdicts: ReadonlyArray<ResolutionVerdict> = []) {
@@ -180,8 +184,8 @@ export function project(records: ReadonlyArray<ExtractionRecord>, ontology: Onto
         entity: { name: raw.name, aliases: raw.aliases, description: raw.description, identifiers: raw.identifiers },
         evidence, anchor: identityAnchor(type.name, raw.name, source),
       }
-      if (observation.anchor) {
-        const key = canonicalJSON([type.name, "anchor", observation.anchor])
+      if (Option.isSome(observation.anchor)) {
+        const key = canonicalJSON([type.name, "anchor", observation.anchor.value])
         const bucket = buckets.get(key) ?? { type, observations: [] }
         bucket.observations.push(observation)
         buckets.set(key, bucket)
@@ -197,8 +201,12 @@ export function project(records: ReadonlyArray<ExtractionRecord>, ontology: Onto
       if (mapped.relation === null) { unmappedClaims++; continue }
       const raw = record.extraction.claims.find(claim => claim.id === mapped.id)!
       claims.push({ id: digest(JSON.stringify([record.source.id, observationRevision(record), raw.id])), documentId: record.source.id,
-        subject: keys.get(raw.subject)!, object: raw.object.kind === "entity" ? keys.get(raw.object.id)! : null,
-        value: raw.object.kind === "value" ? raw.object.value : null, relation: mapped.relation,
+        subject: keys.get(raw.subject)!,
+        ...Match.value(raw.object).pipe(Match.discriminatorsExhaustive("kind")({
+          entity: ({ id }) => ({ object: keys.get(id)!, value: null }),
+          value: ({ value }) => ({ object: null, value }),
+        })),
+        relation: mapped.relation,
         statement: raw.statement, evidence: JSON.stringify(record.evidence[`claim:${raw.id}`]), qualifiers: JSON.stringify(raw.qualifiers),
       })
     }
@@ -350,7 +358,8 @@ export const build = Effect.fn("build")(function*(records: ReadonlyArray<Generat
     return oldSource.content === source.content && canonicalJSON(observations) === canonicalJSON(oldObservations)
   }).map(record => record.source.id))
   const mappingProjection = yield* checked(() => project(extracted, ontology))
-  const tenantDir = join(settings.root, ".exo", digest(tenant()))
+  const tenantId = yield* tenant
+  const tenantDir = join(settings.root, ".exo", digest(tenantId))
   const resolutionDir = join(tenantDir, "resolution-reviews")
   const resolutionFile = join(resolutionDir, reviewFingerprint + ".json")
   const resolutionSaved = yield* io(() => Bun.file(resolutionFile).exists())
@@ -387,12 +396,12 @@ export const build = Effect.fn("build")(function*(records: ReadonlyArray<Generat
     ? (yield* checked(() => project(extracted, ontology, resolutionVerdicts))).candidates : mappingProjection.candidates
   const anchored: Verdict[] = []
   for (const [id, { left, right }] of unresolved) {
-    if (!left.anchor || left.anchor !== right.anchor) continue
+    if (!Option.exists(left.anchor, anchor => Option.contains(right.anchor, anchor))) continue
     anchored.push({ id, verdict: "supported", reason: "Shared attributed channel, byline, roster or project record" })
     unresolved.delete(id)
   }
   if (anchored.length) resolutionVerdicts = [...resolutionVerdicts, ...anchored]
-  if (unresolved.size && process.env.OPENROUTER_API_KEY?.trim()) {
+  if (unresolved.size && Option.isSome(settings.openRouterKey)) {
     const fresh = yield* Effect.forEach([...unresolved.values()], candidate => {
       const { left, right, type } = candidate
       const separator = "\n\n"
@@ -476,10 +485,10 @@ export const build = Effect.fn("build")(function*(records: ReadonlyArray<Generat
   const acceptedClaims = projected.claims.filter(claim => supported.has(claim.id))
   const fingerprint = digest(canonicalJSON([corpusHash, reviewFingerprint, embeddingModel, resolutionVerdicts, mappingVerdicts, retired, "source-only-v2"]))
   const id = randomUUID()
-  const scope = `${tenant()}:${id}`
+  const scope = `${tenantId}:${id}`
   const helix = yield* Helix
   yield* helix.ensureIndexes
-  const existing = yield* helix.read("generation_exists", readBatch().varAs("rows", g().nWithLabelWhere("KnowledgeGeneration", Predicate.eq("fingerprint", fingerprint)).where(Predicate.eq("tenant_id", tenant())).limit(1).project(props("payload"))).returning(["rows"]), Rows(Payload))
+  const existing = yield* helix.read("generation_exists", readBatch().varAs("rows", g().nWithLabelWhere("KnowledgeGeneration", Predicate.eq("fingerprint", fingerprint)).where(Predicate.eq("tenant_id", tenantId)).limit(1).project(props("payload"))).returning(["rows"]), Rows(Payload))
   if (existing.rows?.[0]) {
     const generation = yield* loadGeneration(JSON.parse(existing.rows[0].payload).id)
     yield* Console.log(JSON.stringify({ generation: generation.id, documents: generation.documents, mapped: generation.documentsMapped, pending: generation.documentsPending,
@@ -498,7 +507,6 @@ export const build = Effect.fn("build")(function*(records: ReadonlyArray<Generat
     return helix.write(query, batch)
   }, { discard: true })
 
-  const tenantId = tenant()
   const categories = new Map<string, string>()
   for (const { source } of records) {
     if (source.category !== undefined) categories.set(source.id, normalizeCategory(source.category))
@@ -550,12 +558,52 @@ export const build = Effect.fn("build")(function*(records: ReadonlyArray<Generat
   const payload = JSON.stringify({ ...generation, mappingVerdicts: undefined, reviewCount: mappingVerdicts.length,
     resolution: projected.resolution, resolutionCount: resolutionVerdicts.length })
   yield* helix.write("finish_generation", reviewPages(writeBatch().varAs("generation", g().addN("KnowledgeGeneration", {
-    key: scope, scope, fingerprint, tenant_id: tenant(), payload,
+    key: scope, scope, fingerprint, tenant_id: tenantId, payload,
   })), generation))
   yield* Console.log(JSON.stringify({ generation: id, documents: generation.documents, mapped: generation.documentsMapped, pending: generation.documentsPending,
     entities: generation.entities, claims: generation.claims, heldClaims: generation.unmappedClaims }))
   return generation
 })
+
+export class CoverageMismatch extends Schema.TaggedError<CoverageMismatch, { readonly brand: unique symbol }>()("CoverageMismatch", {
+  generation: Schema.String,
+}) {
+  override get message() {
+    return `Generation ${this.generation} coverage mismatch: its stored corpus or projection differs from the finished generation`
+  }
+}
+
+export class StoredProjectionMismatch extends Schema.TaggedError<StoredProjectionMismatch, { readonly brand: unique symbol }>()("StoredProjectionMismatch", {
+  generation: Schema.String,
+}) {
+  override get message() {
+    return `Stored projection does not match the finished generation ${this.generation}`
+  }
+}
+
+export class WouldOmitDocuments extends Schema.TaggedError<WouldOmitDocuments, { readonly brand: unique symbol }>()("WouldOmitDocuments", {
+  count: Schema.Int, example: Schema.String,
+}) {
+  override get message() {
+    return `Activation would omit ${this.count} existing documents, including ${this.example}`
+  }
+}
+
+export class MissingPriorSource extends Schema.TaggedError<MissingPriorSource, { readonly brand: unique symbol }>()("MissingPriorSource", {
+  generation: Schema.String,
+}) {
+  override get message() {
+    return `Missing prior source in generation ${this.generation} for pending revision`
+  }
+}
+
+export class HeadMoved extends Schema.TaggedError<HeadMoved, { readonly brand: unique symbol }>()("HeadMoved", {
+  generation: Schema.String,
+}) {
+  override get message() {
+    return `Active generation changed while this operation was running. Rerun ingest to merge with the current corpus; the candidate ${this.generation} remains isolated.`
+  }
+}
 
 export const activate = Effect.fn("activate")(function*(id: string, expectedHead: string | null) {
   const generation = yield* loadGeneration(id)
@@ -566,43 +614,44 @@ export const activate = Effect.fn("activate")(function*(id: string, expectedHead
   if (corpusHashOf(records) !== generation.corpusHash || records.length !== generation.documents
     || extracted.length !== (generation.documentsMapped ?? generation.documents)
     || records.length - extracted.length !== (generation.documentsPending ?? 0)
-    || projection.entities.size !== generation.entities || projection.claims.filter(claim => supported.has(claim.id)).length !== generation.claims) return yield* Effect.fail(new Error("Generation coverage mismatch"))
+    || projection.entities.size !== generation.entities || projection.claims.filter(claim => supported.has(claim.id)).length !== generation.claims) return yield* new CoverageMismatch({ generation: id })
   const storedClaims = yield* claims(id)
   const storedEntities = yield* entities(id)
-  if (storedClaims.length !== generation.claims || storedEntities.length !== generation.entities || storedClaims.some(claim => !supported.has(claim.id))) return yield* Effect.fail(new Error("Stored projection does not match the finished generation"))
+  if (storedClaims.length !== generation.claims || storedEntities.length !== generation.entities || storedClaims.some(claim => !supported.has(claim.id))) return yield* new StoredProjectionMismatch({ generation: id })
   const helix = yield* Helix
+  const tenantId = yield* tenant
   const priorSources = expectedHead === null
-    ? g().nWithLabelWhere("SourceDocument", Predicate.eq("tenant_id", tenant()))
-    : g().nWithLabelWhere("KnowledgeSource", Predicate.eq("scope", `${tenant()}:${expectedHead}`))
+    ? g().nWithLabelWhere("SourceDocument", Predicate.eq("tenant_id", tenantId))
+    : g().nWithLabelWhere("KnowledgeSource", Predicate.eq("scope", `${tenantId}:${expectedHead}`))
   const required = yield* helix.read("prior_corpus_ids", readBatch()
     .varAs("rows", priorSources.project(props("documentId"))).returning(["rows"]), Rows(Schema.Struct({ documentId: Schema.String })))
   const candidateIds = new Set(records.map(record => record.source.id))
   const retired = yield* checked(() => retiredIds(generation.retired ?? [], candidateIds))
   const missing = (required.rows ?? []).filter(({ documentId }) => !candidateIds.has(documentId) && !retired.has(documentId))
-  if (missing.length) return yield* Effect.fail(new Error(`Activation would omit ${missing.length} existing documents, including ${missing[0]?.documentId}`))
+  if (missing.length) return yield* new WouldOmitDocuments({ count: missing.length, example: missing[0]!.documentId })
   if (expectedHead !== null && extracted.length !== records.length) {
     const pending = new Set(records.filter(r => !hasExtraction(r)).map(r => r.source.id))
     const overlaps = (required.rows ?? []).map(r => r.documentId).filter(id => pending.has(id))
     for (const documents of Arr.chunksOf(overlaps, 64)) {
       const prior = yield* generationRecords(expectedHead, { kinds: [], sources: [], documents })
-      if (prior.length !== documents.length) return yield* Effect.fail(new Error("Missing prior source for pending revision"))
+      if (prior.length !== documents.length) return yield* new MissingPriorSource({ generation: expectedHead })
       const verified = prior.find(hasExtraction)
       if (verified) return yield* new PendingReplacement({ documentId: verified.source.id })
     }
   }
   const settings = yield* Settings
-  const root = indexRoot(settings.helixUrl,tenant())
+  const root = indexRoot(settings.helixUrl,tenantId)
   const before = published(root)
   const directory = published(root,id) ?? (yield* materialize(generation,records,storedEntities,storedClaims,projection))
-  if (process.env.EXO_CF_ACCOUNT_ID && before && coverage(before)) yield* embedGeneration(directory,before)
+  if (Option.isSome(settings.cfAccount) && before && coverage(before)) yield* embedGeneration(directory,before)
   yield* checked(() => invalidate(root))
-  let batch = writeBatch().varAs("head", keyed("KnowledgeHead", tenant()))
+  let batch = writeBatch().varAs("head", keyed("KnowledgeHead", tenantId))
   if (expectedHead === null) batch = batch.varAsIf("moved", BatchCondition.varEmpty("head"),
-    g().addN("KnowledgeHead", { key: tenant(), tenant_id: tenant(), generation: id }).count())
-  else batch = batch.varAs("matching", keyed("KnowledgeHead", tenant()).where(Predicate.eq("generation", expectedHead)))
+    g().addN("KnowledgeHead", { key: tenantId, tenant_id: tenantId, generation: id }).count())
+  else batch = batch.varAs("matching", keyed("KnowledgeHead", tenantId).where(Predicate.eq("generation", expectedHead)))
     .varAsIf("moved", BatchCondition.varNotEmpty("matching"), g().n(NodeRef.var("matching")).setProperty("generation", id).count())
   const result = yield* helix.writeReturning("activate_generation", batch.returning(["moved"]), Schema.Struct({ moved: Schema.optional(Schema.NullOr(Schema.Finite)) }))
-  if (result.moved !== 1 && (yield* currentGeneration()) !== id) return yield* Effect.fail(new Error("Active generation changed while this operation was running. Rerun ingest to merge with the current corpus; the candidate remains isolated."))
+  if (result.moved !== 1 && !Option.contains(yield* currentGeneration(), id)) return yield* new HeadMoved({ generation: id })
   yield* checked(() => publish(root,directory))
   yield* Console.log(`Active generation ${id}. Previous generations and legacy graph retained.`)
 })
@@ -629,7 +678,7 @@ export const revise = Effect.fn("revise")(function*(generationId: string, ontolo
 const EntityView = Schema.Struct({ entityId: Schema.String, name: Schema.String, type: Schema.String, aliases: Schema.Array(Schema.String), documents: Schema.Array(Schema.String) })
 export const entities = Effect.fn("entities")(function*(generation: string) {
   const helix = yield* Helix
-  const nodes = g().nWithLabelWhere("KnowledgeEntity",Predicate.eq("scope",`${tenant()}:${generation}`))
+  const nodes = g().nWithLabelWhere("KnowledgeEntity",Predicate.eq("scope",`${yield* tenant}:${generation}`))
   const result = yield* helix.read("entities",readBatch().varAs("rows",nodes.project(props(...Object.keys(EntityView.fields))))
     .returning(["rows"]),Rows(EntityView))
   return result.rows ?? []
@@ -641,7 +690,7 @@ const Claim = Schema.Struct({
 })
 export const claims = Effect.fn("claims")(function*(generation: string) {
   const helix = yield* Helix
-  const nodes = g().nWithLabelWhere("KnowledgeClaim",Predicate.eq("scope",`${tenant()}:${generation}`))
+  const nodes = g().nWithLabelWhere("KnowledgeClaim",Predicate.eq("scope",`${yield* tenant}:${generation}`))
   const result = yield* helix.read("claims",readBatch().varAs("rows",nodes.project(props(...Object.keys(Claim.fields))))
     .returning(["rows"]),Rows(Claim))
   return result.rows ?? []
@@ -649,7 +698,7 @@ export const claims = Effect.fn("claims")(function*(generation: string) {
 
 const materialize = Effect.fn("materialize")(function*(generation: Generation, records: readonly GenerationRecord[],
   nodes: readonly (typeof EntityView.Type)[], assertions: readonly (typeof Claim.Type)[], projection: ReturnType<typeof project>) {
-  const root = indexRoot((yield* Settings).helixUrl,tenant())
+  const root = indexRoot((yield* Settings).helixUrl,yield* tenant)
   const facts: readonly Fact[] = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({
     ...Claim.fields,
     evidence: Schema.fromJsonString(Schema.Array(Evidence)),
@@ -662,7 +711,7 @@ const materialize = Effect.fn("materialize")(function*(generation: Generation, r
 })
 
 export const readGeneration = Effect.fn("readGeneration")(function*(selected?:string) {
-  const root=indexRoot((yield* Settings).helixUrl,tenant())
+  const root=indexRoot((yield* Settings).helixUrl,yield* tenant)
   const id=selected ?? (yield* activeGeneration)
   const generation=yield* loadGeneration(id)
   let directory=published(root,id)
@@ -677,7 +726,7 @@ export const readGeneration = Effect.fn("readGeneration")(function*(selected?:st
 
 export const embedGeneration = Effect.fn("embedGeneration")(function*(directory:string,previous:string=directory){
   const models=yield* Models
-  const notes=join((yield* Settings).root,".exo",digest(tenant()),"retrieval-context.json")
+  const notes=join((yield* Settings).root,".exo",digest(yield* tenant),"retrieval-context.json")
   const context=(yield* io(()=>Bun.file(notes).exists())) ? yield* readJSON(notes,Schema.Record(Schema.String,Schema.String)) : {}
   const run = Effect.runPromiseWith(yield* Effect.context<Models>())
   return yield* io(() => embed(openIndex(directory), previous, context, texts => run(models.retrieve(texts, "documents"))))
