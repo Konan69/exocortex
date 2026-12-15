@@ -34,7 +34,11 @@ const catalog = Tool.make("catalog", {
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false)
 
-export const mcpLayer = (capabilities: readonly AnyCapability[], callTool: CallTool, options?: { readonly name?: string; readonly version?: string }) => {
+export const mcpLayer = (
+  capabilities: readonly AnyCapability[],
+  callTool: CallTool,
+  { name = "exo", version = "0.0.0" }: { readonly name?: string; readonly version?: string } = {}
+) => {
   const direct = Toolkit.make(...capabilities.map(capabilityTool))
   const directHandlers = direct.toLayer(Object.fromEntries(capabilities.map(({ contract: { name } }) => [
     name,
@@ -57,8 +61,8 @@ export const mcpLayer = (capabilities: readonly AnyCapability[], callTool: CallT
         : { search: catalogSearch(capabilities, query, limit, offset) }),
   })
   return McpServer.layerStdio({
-    name: options?.name ?? "exo",
-    version: options?.version ?? "0.0.0",
+    name,
+    version,
     protocols: [McpProtocol.v2025_11_25, McpProtocol.v2025_06_18, McpProtocol.v2025_03_26, McpProtocol.v2024_11_05],
     registrations: Layer.mergeAll(
       McpServer.toolkit(direct).pipe(Layer.provide(directHandlers)),

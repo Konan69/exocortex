@@ -48,7 +48,7 @@ export const FactSchema = Schema.Struct({
   object: Schema.NullOr(Schema.String),
   value: Schema.NullOr(Schema.String),
   statement: Schema.String,
-  evidence: Schema.Array(Evidence),
+  evidence: Schema.NonEmptyArray(Evidence),
   qualifiers: Schema.Array(Schema.String),
 })
 export type FactSchema = typeof FactSchema.Type
@@ -194,26 +194,26 @@ export const ShowOutput = Schema.TaggedUnion({
 })
 export type ShowOutput = typeof ShowOutput.Type
 
-export const DocsInput = Schema.Struct({ top: Schema.optional(Rank), scope: Schema.optional(Scope) })
-export type DocsInput = typeof DocsInput.Type
+export const SourcesInput = Schema.Struct({ top: Schema.optional(Rank), scope: Schema.optional(Scope) })
+export type SourcesInput = typeof SourcesInput.Type
 
-export const DocSummary = Schema.Struct({
+export const SourceSummary = Schema.Struct({
   ...DocumentRef,
   category: Schema.optional(Schema.String),
   salience: Schema.optional(Schema.Finite),
   provenance: Source.fields.provenance,
   contextHash: Schema.optional(Schema.String),
 })
-export type DocSummary = typeof DocSummary.Type
+export type SourceSummary = typeof SourceSummary.Type
 
-export const DocsOutput = Schema.Struct({
+export const SourcesOutput = Schema.Struct({
   generation: Schema.String,
   total: Count,
-  kinds: Schema.Record(Schema.String, Count),
-  sources: Schema.Record(Schema.String, Count),
-  documents: Schema.Array(DocSummary),
+  byKind: Schema.Record(Schema.String, Count),
+  bySource: Schema.Record(Schema.String, Count),
+  sources: Schema.Array(SourceSummary),
 })
-export type DocsOutput = typeof DocsOutput.Type
+export type SourcesOutput = typeof SourcesOutput.Type
 
 export const EntitiesInput = Schema.Struct({
   match: Schema.optional(Schema.String),

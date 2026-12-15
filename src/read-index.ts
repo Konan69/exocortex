@@ -18,7 +18,7 @@ export type Fact = {
   object: string | null
   value: string | null
   statement: string
-  evidence: readonly Evidence[]
+  evidence: readonly [Evidence, ...Evidence[]]
   qualifiers: readonly string[]
 }
 type Offset = [number, number]

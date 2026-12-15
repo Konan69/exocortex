@@ -1,4 +1,4 @@
-import { Effect, Match } from "effect"
+import { Effect, Match, Option } from "effect"
 import { canonical, rootWord } from "../read-index.ts"
 import { sectionText } from "../source-text.ts"
 import { InvalidPattern } from "./errors.ts"
@@ -404,7 +404,8 @@ export const grep = Effect.fn("ExoIndex.grep")(function* (input: GrepInput) {
   const candidates = literal
     ? yield* candidateDocuments(index, input.pattern, input.includeContext, inScope)
     : yield* evaluateQuery(index, parseAlternation(input.pattern, 0).query, input.includeContext, inScope)
-  const perDocLimit = input.maxPerDoc ?? input.top
+  const maxPerDoc = Option.fromUndefinedOr(input.maxPerDoc)
+  const perDocLimit = Option.getOrElse(maxPerDoc, () => input.top)
   const byDoc: GrepMatch[][] = []
   let totalMatches = 0
   let matchedDocs = 0
@@ -413,7 +414,7 @@ export const grep = Effect.fn("ExoIndex.grep")(function* (input: GrepInput) {
     let offset = source.content.length
     const blocks = [
       { offset: 0, text: source.content, section: undefined },
-      ...(input.includeContext ? (source.bookmarkContext ?? []) : []).map(part => {
+      ...(input.includeContext ? source.sections : []).map(part => {
         const text = sectionText(part)
         const block = { offset, text, section: { label: part.label, url: part.url } }
         offset += text.length
@@ -447,6 +448,6 @@ export const grep = Effect.fn("ExoIndex.grep")(function* (input: GrepInput) {
       byDoc.push(docMatches)
     }
   }
-  const matches = selectMatches(byDoc, input.top, input.maxPerDoc === undefined)
+  const matches = selectMatches(byDoc, input.top, Option.isNone(maxPerDoc))
   return { generation: index.generation, totalMatches, matchedDocs, matches } satisfies GrepOutput
 })

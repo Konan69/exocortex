@@ -699,7 +699,7 @@ const materialize = Effect.fn("materialize")(function*(generation: Generation, r
   const root = indexRoot((yield* Settings).helixUrl,yield* tenant)
   const facts: readonly Fact[] = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({
     ...Claim.fields,
-    evidence: Schema.fromJsonString(Schema.Array(Evidence)),
+    evidence: Schema.fromJsonString(Schema.NonEmptyArray(Evidence)),
     qualifiers: Schema.fromJsonString(Schema.Array(Schema.String)),
   })))(assertions)
   const linked = nodes.map(node => ({ ...node, mentions: projection.entities.get(node.entityId)!.mentions }))

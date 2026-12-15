@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { toCatalog, toTypeScript } from "rat-stack/packages/capability/src/catalog-model.ts"
 import { searchCatalog } from "rat-stack/packages/capability/src/catalog-search.ts"
 import type { AnyCapability, InputOf, NameOf, OutputOf } from "rat-stack/packages/capability/src/contract.ts"
@@ -19,10 +19,16 @@ export type InvokeOutcome = typeof InvokeOutcome.Type
 
 export type CallTool = (name: string, input: unknown) => Promise<unknown>
 
+const detailMessage = (tag: string, detail: Schema.Json, message: string | undefined) => {
+  if (message !== undefined) return message
+  if (Schema.is(Schema.Struct({ message: Schema.String }))(detail)) return detail.message
+  return `Capability failed (${tag})`
+}
+
 export class CapabilityCallError extends Error {
   override readonly name = "CapabilityCallError"
   constructor(readonly tag: string, readonly detail: Schema.Json, message?: string) {
-    super(message ?? (Schema.is(Schema.Struct({ message: Schema.String }))(detail) ? detail.message : `Capability failed (${tag})`))
+    super(detailMessage(tag, detail, message))
     if (Schema.is(Schema.Record(Schema.String, Schema.Unknown))(detail)) Object.assign(this, detail)
   }
 }
@@ -46,7 +52,7 @@ const AnyJsonText = Schema.fromJsonString(Schema.Unknown)
 const JsonText = Schema.fromJsonString(Schema.Json)
 
 export const toJson = (value: unknown) =>
-  Schema.encodeUnknownEffect(AnyJsonText)(value ?? null).pipe(
+  Schema.encodeUnknownEffect(AnyJsonText)(value === undefined ? null : value).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(JsonText)),
   )
 
@@ -55,9 +61,12 @@ const fromRat = (result: RatOutcome, describeError?: (detail: Schema.Json) => st
   : Schema.decodeUnknownEffect(Schema.Json)(result.error).pipe(
     Effect.orDie,
     Effect.map(error => {
-      const tag = result.diagnostic?.tag ?? "CapabilityFailure"
-      const message = describeError?.(error) ?? result.diagnostic?.message
-      return InvokeOutcome.cases.Err.make(message === undefined ? { tag, error } : { tag, error, message })
+      const tag = Option.fromUndefinedOr(result.diagnostic?.tag).pipe(Option.getOrElse(() => "CapabilityFailure"))
+      const described = describeError === undefined ? Option.none<string>() : Option.fromUndefinedOr(describeError(error))
+      const message = Option.orElse(described, () => Option.fromUndefinedOr(result.diagnostic?.message))
+      return InvokeOutcome.cases.Err.make(
+        Option.match(message, { onNone: () => ({ tag, error }), onSome: text => ({ tag, error, message: text }) }),
+      )
     }),
   )
 
@@ -68,7 +77,7 @@ export const invokerOf = Effect.fn("Surfaces.invokerOf")(function*<const Caps ex
   const invoke = yield* invokerFor(capabilities)
   const run = Effect.runPromiseWith(yield* Effect.context<never>())
   const outcome = (name: string, input: unknown) =>
-    toJson(input ?? {}).pipe(
+    toJson(input === undefined ? {} : input).pipe(
       Effect.matchEffect({
         onFailure: () => Effect.succeed(invokeFailure("InvalidInput", "Capability input is not JSON")),
         onSuccess: json => invoke(name, json),

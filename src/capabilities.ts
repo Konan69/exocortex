@@ -21,8 +21,6 @@ import { QueryEmbedder, search as searchIndex } from "./read/retrieval.ts"
 import {
   ClaimInput,
   ClaimOutput,
-  DocsInput,
-  DocsOutput,
   EntitiesInput,
   EntitiesOutput,
   GrepInput,
@@ -31,6 +29,8 @@ import {
   SearchOutput,
   ShowInput,
   ShowOutput,
+  SourcesInput,
+  SourcesOutput,
   StatsOutput,
   WalkInput,
   WalkOutput,
@@ -81,15 +81,15 @@ export const show = implement(
   input => Read.show(input).pipe(Effect.map(result => ({ result })))
 )
 
-export const docs = implement(
-  defineContract("docs", {
-    description: "List the documents in scope with kind, source, category, salience and provenance.",
-    input: DocsInput,
-    output: DocsOutput,
+export const sources = implement(
+  defineContract("sources", {
+    description: "List the ingested sources in scope with kind/source counts, words, category, salience and provenance.",
+    input: SourcesInput,
+    output: SourcesOutput,
     failure: failing(),
     annotations: reading,
   }),
-  Read.docs
+  Read.sources
 )
 
 export const entities = implement(
@@ -163,7 +163,7 @@ export const ontology = implement(
   })
 )
 
-export const capabilities = [grep, search, show, docs, entities, walk, claim, stats, ontology] as const
+export const capabilities = [grep, search, show, sources, entities, walk, claim, stats, ontology] as const
 export type ExoCapabilityName = NameOf<(typeof capabilities)[number]>
 
 const prepared = (generation: string | undefined) =>

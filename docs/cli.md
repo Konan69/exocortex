@@ -43,7 +43,7 @@ All read commands accept `--generation <id>` to pin a specific revision and `--j
 | `exo claim <claim-id>` | Inspect one supported claim: subject and object endpoints, qualifiers, exact quotes, and surrounding source context. |
 | `exo entities [--match <name-or-id>] [--type <type>]` | List supported mapped entities or resolve an exact name, alias, or SHA-256 ID (preserving punctuation and non-Latin characters). |
 | `exo walk <entity> [--to <target>] [--hops <n>] [--relation <name>] [--type <type>]` | Traverse supported relationships from an entity or find a shortest directed path to `<target>`. Default `--hops` is `1` (or `4` with `--to`). |
-| `exo docs [--top <n>]` | List source documents in scope (including pending documents) with `kinds` and `sources` facet counts and indexed `words`. |
+| `exo sources [--top <n>]` | List ingested sources in scope (including pending sources) with `byKind` and `bySource` counts and indexed `words`. |
 | `exo stats` | Print document, entity, claim, unmapped, identity resolution, and vector coverage counts for the generation. |
 | `exo ontology [--summary]` | Print the generation's ontology rules, or only type names and relation endpoint signatures with `--summary`. |
 | `exo catalog [--types \| --query <q> [--limit <n>] [--offset <n>]]` | Print the TypeScript declarations of Exo's capabilities (`--types`), or rank capabilities by intent (`--query`). |
@@ -60,7 +60,7 @@ All read commands accept `--generation <id>` to pin a specific revision and `--j
 
 ### Shared scope filters
 
-Supported on `grep`, `search`, `docs`, `entities`, `walk`, and `claim` (repeatable flags accept multiple values):
+Supported on `grep`, `search`, `sources`, `entities`, `walk`, and `claim` (repeatable flags accept multiple values):
 
 - `--kind <kind>` / `--exclude-kind <kind>` (repeatable)
 - `--source <source>` / `--exclude-source <source>` (repeatable)

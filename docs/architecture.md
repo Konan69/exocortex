@@ -13,7 +13,7 @@ Every input document is stored verbatim in `KnowledgeSource` along with its SHA-
 - `recovered`: reconstructed from legacy chunks with a verified `originalChecksum`.
 - `legacy`: reconstructed from legacy chunks without an original byte checksum.
 
-Documents without extractions can live in a generation as pending records (`pending: true`). Pending documents appear in `docs`, `show`, and `search --mode text`, and add zero entities or claims until extracted.
+Documents without extractions can live in a generation as pending records (`pending: true`). Pending documents appear in `sources`, `show`, and `search --mode text`, and add zero entities or claims until extracted.
 
 ## 2. Ontology-free extraction and first verification
 
@@ -58,7 +58,7 @@ Reads do not query HelixDB on the hot path. Every read operation is defined once
   - `search` ranks sources and claims with standard BM25 (`k1 = 1.2`, `b = 0.75`), L2-normalized cosine similarity over `mmap`'d `Float32Array` vectors (Qwen3-Embedding-0.6B via Cloudflare Workers AI), graph entity degree, and parameter-free Reciprocal Rank Fusion (`k = 60`). Every hit exposes its raw per-signal scores (`bm25`, `cosine`, `rrf`), `words`, and an explicit `semantic` status (`Ok`, `Skipped`, or `Unavailable`) instead of silent fallback or hidden heuristic boosts.
   - `show --at` returns a sentence-bounded passage around a UTF-16 offset by default (capped at 600 chars before and 1,200 chars after), spans seamlessly across bookmark `sections` with `totalLength`, and expands to the requested window when explicit `--before` or `--after` bounds are passed.
 - **Shared reader daemon (`src/pool.ts`, `src/stream.ts`).** On Linux, the compiled `dist/exo` binary spawns a detached background reader bound to a private `0o700` Unix socket in `~/.cache/exo/`, keyed by executable mtime and environment variables. Cold starts serialize with async `/usr/bin/flock` plus in-process deduplication, and the daemon exits after five idle minutes. `exo stream` accepts one JSON capability request `{ name, input, generation? }` per line and emits one tagged outcome `{ _tag: "Ok", value }` or `{ _tag: "Err", tag, error, message? }` per line.
-- **Capability surfaces (`src/capabilities.ts`, `src/surfaces/*`, `src/sdk.ts`).** Nine read-only capabilities (`grep`, `search`, `show`, `docs`, `entities`, `walk`, `claim`, `stats`, `ontology`) share one contract schema and typed error union (`src/read/errors.ts`). `exo catalog --types` emits their TypeScript declarations, `exo mcp` serves all nine plus `catalog` as read-only stdio MCP tools for external harnesses, and `openExo()` in `src/sdk.ts` exposes the same typed proxy in TypeScript.
+- **Capability surfaces (`src/capabilities.ts`, `src/surfaces/*`, `src/sdk.ts`).** Nine read-only capabilities (`grep`, `search`, `show`, `sources`, `entities`, `walk`, `claim`, `stats`, `ontology`) share one contract schema and typed error union (`src/read/errors.ts`). `exo catalog --types` emits their TypeScript declarations, `exo mcp` serves all nine plus `catalog` as read-only stdio MCP tools for external harnesses, and `openExo()` in `src/sdk.ts` exposes the same typed proxy in TypeScript.
 
 ## Module map
 

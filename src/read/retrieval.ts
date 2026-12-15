@@ -3,7 +3,7 @@ import { retrieve } from "../ai/retrieval.ts"
 import { Settings } from "../config.ts"
 import { rootWord, words, type Fact, type Node } from "../read-index.ts"
 import { RetrievalUnavailable, VectorCoverageMismatch } from "./errors.ts"
-import { describeEntity, ExoIndex, type ExoIndexService, resolveEntity, scopeOf, type VectorStore } from "./index.ts"
+import { describeEntity, ExoIndex, type ExoIndexService, increment, mentionsOf, resolveEntity, scopeOf, type VectorStore } from "./index.ts"
 import {
   type ClaimHit,
   FieldCode,
@@ -66,8 +66,7 @@ const ranking = (scores: ReadonlyMap<number, number>): Ranking => {
 
 const reciprocalRank = (rankings: ReadonlyArray<Ranking>) => {
   const fused = new Map<number, number>()
-  for (const list of rankings)
-    for (const [key, score] of list.scores) fused.set(key, (fused.get(key) ?? 0) + 1 / (RRF_K + list.rank(score)))
+  for (const list of rankings) for (const [key, score] of list.scores) increment(fused, key, 1 / (RRF_K + list.rank(score)))
   return ranking(fused)
 }
 
@@ -79,13 +78,14 @@ const bm25 = (index: ExoIndexService, query: string, withClaims: boolean, inScop
     body: row => index.docs[row]!.length,
     title: row => index.docs[row]!.titleLength,
     claim: row => index.raw.factLength(row),
-    context: row => index.docs[row]!.contextLength ?? 0,
+    context: row => index.docs[row]!.contextLength,
   } satisfies { readonly [F in PostingField]: (row: number) => number }
   const documents = new Map<number, Located>()
   const claims = new Map<number, number>()
   for (const stem of new Set(words(query).map(rootWord))) {
-    const span = index.raw.term("#" + stem) ?? index.raw.term(stem)
-    if (span === undefined) continue
+    const found = index.stemSpan(stem)
+    if (Option.isNone(found)) continue
+    const span = found.value
     const df = [0, 0, 0, 0]
     for (let p = span[0]; p < span[1]; p += 4) df[postings[p]!]!++
     for (let p = span[0]; p < span[1]; p += 4) {
@@ -99,10 +99,11 @@ const bm25 = (index: ExoIndexService, query: string, withClaims: boolean, inScop
       const norm = 1 - BM25.b + (BM25.b * lengthOf[field](row)) / meanLength
       const value = (FIELD_WEIGHT[field] * idf * tf * (BM25.k1 + 1)) / (tf + BM25.k1 * norm)
       if (field === "claim") {
-        claims.set(row, (claims.get(row) ?? 0) + value)
+        increment(claims, row, value)
         continue
       }
-      const located = documents.get(row) ?? { score: 0, best: 0 }
+      const existing = documents.get(row)
+      const located = existing === undefined ? { score: 0, best: 0 } : existing
       located.score += value
       if (code !== FieldCode.title && value > located.best) {
         located.best = value
@@ -180,12 +181,12 @@ const graphSearch = (index: ExoIndexService, matches: ReadonlyArray<Node>, inSco
     for (const claim of e.claims) {
       if (!allowedClaim(claim)) continue
       const doc = index.raw.factDoc(claim)
-      degree.set(doc, (degree.get(doc) ?? 0) + 1)
+      increment(degree, doc)
       if (!claims.has(claim)) claims.set(claim, e.entityId)
       if (!witness.has(doc)) {
         const fact = index.raw.fact(claim)
         witness.set(doc, fact)
-        start.set(doc, fact.evidence[0]!.start)
+        start.set(doc, fact.evidence[0].start)
       }
     }
     if (relation !== undefined) continue
@@ -193,7 +194,7 @@ const graphSearch = (index: ExoIndexService, matches: ReadonlyArray<Node>, inSco
       const doc = index.idToDoc.get(id)
       if (doc !== undefined && inScope.has(doc) && !degree.has(doc)) degree.set(doc, 0)
     }
-    for (const m of e.mentions ?? []) {
+    for (const m of mentionsOf(e)) {
       const doc = index.idToDoc.get(m.documentId)
       if (doc !== undefined && degree.has(doc) && !start.has(doc)) start.set(doc, m.start)
     }
@@ -224,7 +225,7 @@ const documentRef = (index: ExoIndexService, doc: number) => {
     url: d.url,
     sourceHash: d.sourceHash,
     pending: d.pending,
-    words: d.length + (d.contextLength ?? 0),
+    words: d.words,
   }
 }
 

@@ -3,8 +3,8 @@ import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { RETRIEVAL } from "../ai/retrieval.ts"
 import { Settings } from "../config.ts"
-import { defined, Ontology, type GenerationRecord, type Source } from "../knowledge.ts"
-import { categoryKey, indexRoot, openIndex, published, type Document, type Fact, type Index, type Node } from "../read-index.ts"
+import { defined, Ontology, type BookmarkSection, type GenerationRecord, type Source } from "../knowledge.ts"
+import { categoryKey, indexRoot, openIndex, published, type Document, type Fact, type Index, type Mention, type Node } from "../read-index.ts"
 import { matchesEvidence, sectionText, supplement } from "../source-text.ts"
 import {
   ClaimNotInScope,
@@ -20,8 +20,6 @@ import {
 import {
   ClaimOutput,
   type ClaimInput,
-  type DocsInput,
-  type DocsOutput,
   type EntitiesInput,
   type EntitiesOutput,
   type EntitySummary,
@@ -31,11 +29,30 @@ import {
   type Scope,
   ShowOutput,
   type ShowInput,
+  type SourcesInput,
+  type SourcesOutput,
   type StatsOutput,
   type WalkInput,
   type WalkNode,
   WalkOutput,
 } from "./schema.ts"
+
+export type IndexedDocument = Omit<Document, "contextLength"> & {
+  readonly contextLength: number
+  readonly words: number
+}
+
+export type LoadedSource = Source & {
+  readonly sections: ReadonlyArray<typeof BookmarkSection.Type>
+  readonly fullText: string
+}
+
+export const mentionsOf = (node: Node): ReadonlyArray<Mention> => (node.mentions === undefined ? [] : node.mentions)
+
+export const increment = <K>(counts: Map<K, number>, key: K, delta = 1) => {
+  const prev = counts.get(key)
+  counts.set(key, prev === undefined ? delta : prev + delta)
+}
 
 export type FieldStats = { readonly [F in PostingField]: { readonly documents: number; readonly meanLength: number } }
 
@@ -51,13 +68,14 @@ export interface ExoIndexService {
   readonly dir: string
   readonly generation: string
   readonly raw: Index
-  readonly docs: ReadonlyArray<Document>
+  readonly docs: ReadonlyArray<IndexedDocument>
   readonly idToDoc: ReadonlyMap<string, number>
   readonly stats: IndexStats
   readonly fields: FieldStats
+  readonly stemSpan: (stem: string) => Option.Option<readonly [number, number]>
   readonly vectors: Effect.Effect<VectorStore, VectorsNotEmbedded>
   readonly vocabulary: Effect.Effect<ReadonlyArray<string>>
-  readonly sources: Map<number, Source>
+  readonly sources: Map<number, LoadedSource>
 }
 
 const fieldStats = (lengths: ArrayLike<number>) => {
@@ -94,16 +112,33 @@ const loadVocabulary = (raw: Index) => {
   return terms.sort()
 }
 
+const normalizeDocument = (doc: Document): IndexedDocument => {
+  const contextLength = doc.contextLength === undefined ? 0 : doc.contextLength
+  return { ...doc, contextLength, words: doc.length + contextLength }
+}
+
+const normalizeSource = (source: Source): LoadedSource => {
+  const sections = source.bookmarkContext === undefined ? [] : source.bookmarkContext
+  const fullText = sections.length ? source.content + supplement(source) : source.content
+  return { ...source, sections, fullText }
+}
+
 export const openReadIndex = Effect.fn("openReadIndex")(function* (dir: string) {
   if (!existsSync(join(dir, "sources"))) return yield* new IndexNotPublished({})
   const raw = yield* Effect.sync(() => openIndex(dir))
+  const docs = raw.docs.map(normalizeDocument)
   const stats = yield* Schema.decodeUnknownEffect(IndexStats)(raw.read("stats")).pipe(Effect.orDie)
   const claimLengths = Uint32Array.from({ length: raw.factCount }, (_, i) => raw.factLength(i))
   const fields: FieldStats = {
-    body: fieldStats(raw.docs.map(doc => doc.length)),
-    title: fieldStats(raw.docs.map(doc => doc.titleLength)),
+    body: fieldStats(docs.map(doc => doc.length)),
+    title: fieldStats(docs.map(doc => doc.titleLength)),
     claim: fieldStats(claimLengths),
-    context: fieldStats(raw.docs.map(doc => doc.contextLength ?? 0)),
+    context: fieldStats(docs.map(doc => doc.contextLength)),
+  }
+  const stemSpan = (stem: string) => {
+    const merged = raw.term("#" + stem)
+    if (merged !== undefined) return Option.some(merged)
+    return Option.fromUndefinedOr(raw.term(stem))
   }
   const vectors = yield* Effect.cached(loadVectors(dir))
   const vocabulary = yield* Effect.cached(Effect.sync(() => loadVocabulary(raw)))
@@ -111,13 +146,14 @@ export const openReadIndex = Effect.fn("openReadIndex")(function* (dir: string) 
     dir,
     generation: stats.id,
     raw,
-    docs: raw.docs,
-    idToDoc: new Map(raw.docs.map((doc, i) => [doc.id, i])),
+    docs,
+    idToDoc: new Map(docs.map((doc, i) => [doc.id, i])),
     stats,
     fields,
+    stemSpan,
     vectors,
     vocabulary,
-    sources: new Map<number, Source>(),
+    sources: new Map<number, LoadedSource>(),
   } satisfies ExoIndexService
 })
 
@@ -137,10 +173,10 @@ export class ExoIndex extends Context.Service<ExoIndex, ExoIndexService>()("exo/
   static readonly fromDirectory = (dir: string) => Layer.effect(ExoIndex, openReadIndex(dir))
 }
 
-export const readSourceContent = (index: ExoIndexService, doc: number): Source => {
+export const readSourceContent = (index: ExoIndexService, doc: number): LoadedSource => {
   const cached = index.sources.get(doc)
   if (cached !== undefined) return cached
-  const source = index.raw.get<GenerationRecord>(index.docs[doc]!.record).source
+  const source = normalizeSource(index.raw.get<GenerationRecord>(index.docs[doc]!.record).source)
   index.sources.set(doc, source)
   return source
 }
@@ -212,28 +248,24 @@ export const boundedContext = (content: string, at: number, through = at, before
   return Option.some(defined({ start, end, heading, content: content.slice(start, end) }))
 }
 
-export const readPassage = (source: Source, at: number, through = at, before?: number, after?: number): Option.Option<Passage> => {
-  const sections = source.bookmarkContext ?? []
-  const full = sections.length ? source.content + supplement(source) : source.content
-  let active: { readonly label: string; readonly url: string } | undefined
-  if (at >= source.content.length) {
-    let offset = source.content.length
-    for (const section of sections) {
-      const length = sectionText(section).length
-      if (at < offset + length) {
-        active = { label: section.label, url: section.url }
-        break
-      }
-      offset += length
-    }
+const activeSectionAt = (source: LoadedSource, at: number) => {
+  if (at < source.content.length) return Option.none<{ readonly label: string; readonly url: string }>()
+  let offset = source.content.length
+  for (const section of source.sections) {
+    const length = sectionText(section).length
+    if (at < offset + length) return Option.some({ label: section.label, url: section.url })
+    offset += length
   }
-  return boundedContext(full, at, through, before, after).pipe(
+  return Option.none<{ readonly label: string; readonly url: string }>()
+}
+
+export const readPassage = (source: LoadedSource, at: number, through = at, before?: number, after?: number): Option.Option<Passage> => {
+  const active = activeSectionAt(source, at)
+  return boundedContext(source.fullText, at, through, before, after).pipe(
     Option.map(excerpt =>
-      defined({
-        ...excerpt,
-        totalLength: full.length,
-        heading: active?.label ?? excerpt.heading,
-        url: active?.url,
+      Option.match(active, {
+        onNone: () => defined({ ...excerpt, totalLength: source.fullText.length }),
+        onSome: section => defined({ ...excerpt, totalLength: source.fullText.length, heading: section.label, url: section.url }),
       })
     )
   )
@@ -380,9 +412,10 @@ export const citeClaim = Effect.fnUntraced(function* (index: ExoIndexService, cl
   const fact = index.raw.fact(claimIndex)
   const doc = index.raw.factDoc(claimIndex)
   const record = yield* verifiedRecord(index, doc)
+  const loaded = normalizeSource(record.source)
   const evidence = []
   for (const e of fact.evidence) {
-    const context = readPassage(record.source, e.start, e.end)
+    const context = readPassage(loaded, e.start, e.end)
     if (!matchesEvidence(record.source, e) || Option.isNone(context)) return yield* new EvidenceDrift({ claimId: fact.id })
     evidence.push({ ...e, context: context.value })
   }
@@ -401,34 +434,32 @@ export const show = Effect.fn("ExoIndex.show")(function* (input: ShowInput) {
   const index = yield* ExoIndex
   const doc = index.idToDoc.get(input.id)
   if (doc === undefined) return yield* new DocumentNotFound({ documentId: input.id })
-  const { source, sourceHash } = yield* verifiedRecord(index, doc)
+  const { source: rawSource, sourceHash } = yield* verifiedRecord(index, doc)
+  const source = normalizeSource(rawSource)
   const contextHash = index.docs[doc]!.contextHash
   const shown = defined({ documentId: source.id, title: source.title, sourceHash, contextHash })
-  if (input.at === undefined) return ShowOutput.cases.Source.make({ ...shown, url: source.url, content: source.content, sections: source.bookmarkContext ?? [] })
+  if (input.at === undefined) return ShowOutput.cases.Source.make({ ...shown, url: source.url, content: source.content, sections: source.sections })
   const at = input.at
   const passage = readPassage(source, at, at, input.before, input.after)
-  if (Option.isNone(passage)) {
-    const length = source.content.length + (source.bookmarkContext ?? []).reduce((sum, section) => sum + sectionText(section).length, 0)
-    return yield* new OffsetOutsideSource({ documentId: source.id, offset: at, length })
-  }
+  if (Option.isNone(passage)) return yield* new OffsetOutsideSource({ documentId: source.id, offset: at, length: source.fullText.length })
   const { url, ...excerpt } = passage.value
-  return ShowOutput.cases.Passage.make({ ...shown, ...excerpt, url: url ?? source.url })
+  return ShowOutput.cases.Passage.make({ ...shown, ...excerpt, url: url === undefined ? source.url : url })
 })
 
 const facetCounts = (values: Iterable<string>) => {
   const counts = new Map<string, number>()
-  for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1)
+  for (const value of values) increment(counts, value)
   return Object.fromEntries([...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])))
 }
 
-export const docs = Effect.fn("ExoIndex.docs")(function* (input: DocsInput) {
+export const sources = Effect.fn("ExoIndex.sources")(function* (input: SourcesInput) {
   const index = yield* ExoIndex
   const inScope = yield* scopeOf(index, input.scope)
   const scoped = [...inScope].map(i => index.docs[i]!)
-  const kinds = facetCounts(scoped.map(doc => doc.kind))
-  const sources = facetCounts(scoped.map(doc => doc.source))
+  const byKind = facetCounts(scoped.map(doc => doc.kind))
+  const bySource = facetCounts(scoped.map(doc => doc.source))
   const listed = input.top === undefined ? scoped : scoped.slice(0, input.top)
-  const documents = listed.map(doc =>
+  const items = listed.map(doc =>
     defined({
       documentId: doc.id,
       title: doc.title,
@@ -437,14 +468,14 @@ export const docs = Effect.fn("ExoIndex.docs")(function* (input: DocsInput) {
       url: doc.url,
       sourceHash: doc.sourceHash,
       pending: doc.pending,
-      words: doc.length + (doc.contextLength ?? 0),
+      words: doc.words,
       provenance: doc.provenance,
       category: doc.category,
       salience: doc.salience,
       contextHash: doc.contextHash,
     })
   )
-  return { generation: index.generation, total: scoped.length, kinds, sources, documents } satisfies DocsOutput
+  return { generation: index.generation, total: scoped.length, byKind, bySource, sources: items } satisfies SourcesOutput
 })
 
 export const entities = Effect.fn("ExoIndex.entities")(function* (input: EntitiesInput) {
@@ -457,7 +488,7 @@ export const entities = Effect.fn("ExoIndex.entities")(function* (input: Entitie
       : resolveEntity(index, input.match, inScope, input.type)
   const listed = selected.map(e => ({
     ...describeEntity(index, e, inScope),
-    mentions: (e.mentions ?? []).filter(m => visible(m.documentId)).map(m => ({ originalId: m.key, documentId: m.documentId, start: m.start })),
+    mentions: mentionsOf(e).values().filter(m => visible(m.documentId)).map(m => ({ originalId: m.key, documentId: m.documentId, start: m.start })).toArray(),
   }))
   return { generation: index.generation, entities: listed } satisfies EntitiesOutput
 })
@@ -466,7 +497,7 @@ export const walk = Effect.fn("ExoIndex.walk")(function* (input: WalkInput) {
   const index = yield* ExoIndex
   const inScope = yield* scopeOf(index, input.scope)
   const to = Option.fromUndefinedOr(input.to)
-  const hops = input.hops ?? Option.match(to, { onNone: () => 1, onSome: () => 4 })
+  const hops = Option.fromUndefinedOr(input.hops).pipe(Option.getOrElse(() => Option.match(to, { onNone: () => 1, onSome: () => 4 })))
   return yield* walkGraph(index, { from: input.from, to, hops, relation: input.relation, type: input.type }, inScope)
 })
 

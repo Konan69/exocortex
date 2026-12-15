@@ -68,6 +68,16 @@ const scopeOf = (values: Values) => {
   return Object.keys(scope).length ? { scope } : {}
 }
 
+const locationOf = (signals: {
+  readonly bm25?: { readonly start?: number }
+  readonly vector?: { readonly start?: number }
+  readonly entity?: { readonly start?: number }
+}): Option.Option<number> =>
+  Option.fromUndefinedOr(signals.bm25?.start).pipe(
+    Option.orElse(() => Option.fromUndefinedOr(signals.vector?.start)),
+    Option.orElse(() => Option.fromUndefinedOr(signals.entity?.start))
+  )
+
 const signals = (parts: ReadonlyArray<string | undefined>) => parts.filter(part => part !== undefined).join(" · ")
 const fixed = (n: number, digits: number) => n.toFixed(digits)
 
@@ -128,7 +138,7 @@ const CAPABILITY_COMMANDS = {
       if (out.claims.length) lines.push("\nClaims")
       for (const c of out.claims)
         lines.push(
-          `${c.relation}  ${c.statement}\n  ${c.documentId} --at ${c.evidence[0]?.start ?? 0}  claim ${c.id}  ${signals([
+          `${c.relation}  ${c.statement}\n  ${c.documentId} --at ${c.evidence[0].start}  claim ${c.id}  ${signals([
             c.signals.bm25 && `bm25 ${fixed(c.signals.bm25.score, 2)} #${c.signals.bm25.rank}`,
             c.signals.vector && `cos ${fixed(c.signals.vector.cosine, 3)} #${c.signals.vector.rank}`,
             c.signals.entity && `entity ${c.signals.entity.entityId}`,
@@ -137,9 +147,10 @@ const CAPABILITY_COMMANDS = {
         )
       if (out.hits.length && out.mode !== "claims") lines.push("\nSources")
       for (const hit of out.mode === "claims" ? [] : out.hits) {
-        const at = hit.signals.bm25?.start ?? hit.signals.vector?.start ?? hit.signals.entity?.start
+        const at = locationOf(hit.signals)
+        const atText = Option.match(at, { onNone: () => "", onSome: offset => ` --at ${offset}` })
         lines.push(
-          `${hit.title} [${hit.documentId}]${at === undefined ? "" : ` --at ${at}`} · ${hit.words}w${hit.pending ? " · unmapped" : ""}\n  ${signals([
+          `${hit.title} [${hit.documentId}]${atText} · ${hit.words}w${hit.pending ? " · unmapped" : ""}\n  ${signals([
             hit.signals.bm25 && `bm25 ${fixed(hit.signals.bm25.score, 2)} #${hit.signals.bm25.rank}`,
             hit.signals.vector && `cos ${fixed(hit.signals.vector.cosine, 3)} #${hit.signals.vector.rank} (${hit.signals.vector.match})`,
             hit.signals.entity && `entity degree ${hit.signals.entity.degree} #${hit.signals.entity.rank}`,
@@ -165,25 +176,25 @@ const CAPABILITY_COMMANDS = {
       return { value: out, text }
     },
   },
-  docs: {
-    usage: `docs [--top N] ${SCOPE_USAGE}`,
-    description: "List documents in scope with kind and source counts",
+  sources: {
+    usage: `sources [--top N] ${SCOPE_USAGE}`,
+    description: "List ingested sources in scope with kind and source counts",
     options: { ...scopeOptions, top: one },
     text: "none",
     run: async (exo, values) => {
-      const out = await exo.docs(defined({ top: int(values, "top", 1), ...scopeOf(values) }))
+      const out = await exo.sources(defined({ top: int(values, "top", 1), ...scopeOf(values) }))
       const formatFacets = (counts: Readonly<Record<string, number>>) =>
         Object.entries(counts)
           .map(([name, count]) => `${name || "(none)"} (${count})`)
           .join(", ")
-      const showing = out.documents.length < out.total ? ` (showing ${out.documents.length})` : ""
-      const lines = [`${out.total} documents${showing} · generation ${out.generation}`]
-      const kinds = formatFacets(out.kinds)
-      const sources = formatFacets(out.sources)
+      const showing = out.sources.length < out.total ? ` (showing ${out.sources.length})` : ""
+      const lines = [`${out.total} sources${showing} · generation ${out.generation}`]
+      const kinds = formatFacets(out.byKind)
+      const origins = formatFacets(out.bySource)
       if (kinds) lines.push(`kinds: ${kinds}`)
-      if (sources) lines.push(`sources: ${sources}`)
-      if (out.documents.length) lines.push("")
-      for (const doc of out.documents) {
+      if (origins) lines.push(`sources: ${origins}`)
+      if (out.sources.length) lines.push("")
+      for (const doc of out.sources) {
         const meta = [doc.kind || "(none)", doc.source || "(none)", `${doc.words}w`]
         if (doc.pending) meta.push("unmapped")
         lines.push(`${doc.documentId}  ${doc.title}  [${meta.join(" · ")}]`)
@@ -236,7 +247,7 @@ const SURFACE_USAGE = {
   mcp: { usage: "mcp [--generation G]", description: "Serve the read-only capabilities and catalog over stdio MCP" },
 } as const
 
-export const READ_COMMANDS = ["grep", "search", "show", "docs", "entities", "walk", "claim", "stats", "ontology", "catalog", "mcp"] as const
+export const READ_COMMANDS = ["grep", "search", "show", "sources", "entities", "walk", "claim", "stats", "ontology", "catalog", "mcp"] as const
 export type ReadCommand = (typeof READ_COMMANDS)[number]
 
 const withCommonFlags = <K extends string>(specs: { readonly [C in K]: { readonly usage: string; readonly description: string } }) =>
