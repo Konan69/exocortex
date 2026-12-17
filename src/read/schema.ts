@@ -76,6 +76,7 @@ export const EntitySignal = Schema.Struct({ degree: Count, rank: Rank, start: Sc
 
 export const SearchHit = Schema.Struct({
   ...DocumentRef,
+  start: Schema.optional(Count),
   rrf: Schema.optional(Schema.Finite),
   signals: Schema.Struct({
     bm25: Schema.optional(Bm25Signal),

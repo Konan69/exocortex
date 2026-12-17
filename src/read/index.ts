@@ -72,6 +72,7 @@ export interface ExoIndexService {
   readonly idToDoc: ReadonlyMap<string, number>
   readonly stats: IndexStats
   readonly fields: FieldStats
+  readonly bodyStarts: Float64Array
   readonly stemSpan: (stem: string) => Option.Option<readonly [number, number]>
   readonly vectors: Effect.Effect<VectorStore, VectorsNotEmbedded>
   readonly vocabulary: Effect.Effect<ReadonlyArray<string>>
@@ -135,6 +136,13 @@ export const openReadIndex = Effect.fn("openReadIndex")(function* (dir: string) 
     claim: fieldStats(claimLengths),
     context: fieldStats(docs.map(doc => doc.contextLength)),
   }
+  let ordinal = 0
+  const bodyStarts = Float64Array.from(docs, doc => {
+    ordinal += doc.titleLength
+    const start = ordinal
+    ordinal += doc.length
+    return start
+  })
   const stemSpan = (stem: string) => {
     const merged = raw.term("#" + stem)
     if (merged !== undefined) return Option.some(merged)
@@ -150,6 +158,7 @@ export const openReadIndex = Effect.fn("openReadIndex")(function* (dir: string) 
     idToDoc: new Map(docs.map((doc, i) => [doc.id, i])),
     stats,
     fields,
+    bodyStarts,
     stemSpan,
     vectors,
     vocabulary,

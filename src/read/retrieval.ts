@@ -70,7 +70,68 @@ const reciprocalRank = (rankings: ReadonlyArray<Ranking>) => {
   return ranking(fused)
 }
 
-type Located = { score: number; start?: number; best: number }
+type Located = { score: number; start?: number; best: number; field?: "body" | "context"; bodyHits: number }
+type BodyStem = { readonly stem: string; readonly idf: number }
+
+const PASSAGE_WINDOW_TOKENS = 80
+const SCORE_EPSILON = 1e-9
+
+const lowerBoundPair = (postings: Uint32Array, lo: number, hi: number, target: number) => {
+  let low = 0
+  let high = (hi - lo) >>> 1
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (postings[lo + mid * 2]! < target) low = mid + 1
+    else high = mid
+  }
+  return lo + low * 2
+}
+
+const locateBodyPassage = (index: ExoIndexService, doc: number, bodyStems: ReadonlyArray<BodyStem>): Option.Option<number> => {
+  const docInfo = index.docs[doc]
+  if (docInfo === undefined || docInfo.length === 0 || bodyStems.length < 2) return Option.none()
+  const bodyStart = index.bodyStarts[doc]!
+  const bodyEnd = bodyStart + docInfo.length
+  const postings = index.raw.postings()
+  const hits: Array<{ readonly ordinal: number; readonly offset: number; readonly stem: number; readonly idf: number }> = []
+  for (let i = 0; i < bodyStems.length; i++) {
+    const entry = bodyStems[i]!
+    const span = index.raw.term("@" + entry.stem)
+    if (span === undefined) continue
+    for (let p = lowerBoundPair(postings, span[0], span[1], bodyStart); p < span[1] && postings[p]! < bodyEnd; p += 2)
+      hits.push({ ordinal: postings[p]!, offset: postings[p + 1]!, stem: i, idf: entry.idf })
+  }
+  if (!hits.length) return Option.none()
+  hits.sort((a, b) => a.ordinal - b.ordinal)
+  const counts = new Int32Array(bodyStems.length)
+  let distinctIdf = 0
+  let left = 0
+  let bestScore = -1
+  let bestSpan = Infinity
+  let bestOffset = hits[0]!.offset
+  for (let right = 0; right < hits.length; right++) {
+    const current = hits[right]!
+    if (counts[current.stem] === 0) distinctIdf += current.idf
+    counts[current.stem]!++
+    while (current.ordinal - hits[left]!.ordinal > PASSAGE_WINDOW_TOKENS) {
+      const dropped = hits[left]!
+      counts[dropped.stem]!--
+      if (counts[dropped.stem] === 0) distinctIdf -= dropped.idf
+      left++
+    }
+    while (left < right && counts[hits[left]!.stem]! > 1) {
+      counts[hits[left]!.stem]!--
+      left++
+    }
+    const span = current.ordinal - hits[left]!.ordinal
+    if (distinctIdf > bestScore + SCORE_EPSILON || (distinctIdf >= bestScore - SCORE_EPSILON && span < bestSpan)) {
+      bestScore = distinctIdf
+      bestSpan = span
+      bestOffset = hits[left]!.offset
+    }
+  }
+  return Option.some(bestOffset)
+}
 
 const bm25 = (index: ExoIndexService, query: string, withClaims: boolean, inScope: ReadonlySet<number>, allowedClaim: (claim: number) => boolean) => {
   const postings = index.raw.postings()
@@ -82,12 +143,18 @@ const bm25 = (index: ExoIndexService, query: string, withClaims: boolean, inScop
   } satisfies { readonly [F in PostingField]: (row: number) => number }
   const documents = new Map<number, Located>()
   const claims = new Map<number, number>()
+  const bodyStems: BodyStem[] = []
   for (const stem of new Set(words(query).map(rootWord))) {
     const found = index.stemSpan(stem)
     if (Option.isNone(found)) continue
     const span = found.value
     const df = [0, 0, 0, 0]
     for (let p = span[0]; p < span[1]; p += 4) df[postings[p]!]!++
+    const bodyDf = df[FieldCode.body]!
+    if (bodyDf > 0) {
+      const { documents: n } = index.fields.body
+      bodyStems.push({ stem, idf: Math.log(1 + (n - bodyDf + 0.5) / (bodyDf + 0.5)) })
+    }
     for (let p = span[0]; p < span[1]; p += 4) {
       const code = postings[p]!
       const row = postings[p + 1]!
@@ -103,16 +170,18 @@ const bm25 = (index: ExoIndexService, query: string, withClaims: boolean, inScop
         continue
       }
       const existing = documents.get(row)
-      const located = existing === undefined ? { score: 0, best: 0 } : existing
+      const located = existing === undefined ? { score: 0, best: 0, bodyHits: 0 } : existing
       located.score += value
+      if (code === FieldCode.body) located.bodyHits++
       if (code !== FieldCode.title && value > located.best) {
         located.best = value
         located.start = postings[p + 3]!
+        located.field = code === FieldCode.body ? "body" : "context"
       }
       documents.set(row, located)
     }
   }
-  return { documents, claims }
+  return { documents, claims, bodyStems }
 }
 
 type VectorDoc = { cosine: number; match: "claim" | "title"; claim?: number; start?: number }
@@ -229,7 +298,7 @@ const documentRef = (index: ExoIndexService, doc: number) => {
   }
 }
 
-type BM25Documents = Ranking & { readonly located: ReadonlyMap<number, Located> }
+type BM25Documents = Ranking & { readonly located: ReadonlyMap<number, Located>; readonly bodyStems: ReadonlyArray<BodyStem> }
 type VectorDocuments = Ranking & { readonly found: ReadonlyMap<number, VectorDoc> }
 type Graph = ReturnType<typeof graphSearch>
 
@@ -288,28 +357,53 @@ const PLANS = {
   },
 } satisfies { readonly [M in SearchMode]: ModePlan }
 
+type LocatedSignal = { readonly rank: number; readonly start?: number }
+
+const hitLocation = (signals: {
+  readonly bm25?: LocatedSignal
+  readonly vector?: LocatedSignal
+  readonly entity?: LocatedSignal
+}): Option.Option<number> => {
+  let bestRank = Infinity
+  let bestStart: number | undefined
+  for (const signal of [signals.vector, signals.entity, signals.bm25]) {
+    if (signal === undefined || signal.start === undefined) continue
+    if (signal.rank < bestRank) {
+      bestRank = signal.rank
+      bestStart = signal.start
+    }
+  }
+  return Option.fromUndefinedOr(bestStart)
+}
+
 const hitFor = (index: ExoIndexService, doc: number, r: Results, plan: ModePlan): SearchHit => {
   const located = plan.bm25 ? r.bm25Documents.located.get(doc) : undefined
+  const bm25Start =
+    located !== undefined && located.field === "body" && located.bodyHits >= 2
+      ? Option.getOrElse(locateBodyPassage(index, doc, r.bm25Documents.bodyStems), () => located.start)
+      : located?.start
   const found = Option.flatMap(r.vectorDocuments, list => Option.map(Option.fromUndefinedOr(list.found.get(doc)), hit => ({ list, hit })))
   const degree = plan.graph ? r.graph.degree.scores.get(doc) : undefined
   const vectorClaim = Option.flatMap(found, ({ hit }) => Option.map(Option.fromUndefinedOr(hit.claim), claim => index.raw.fact(claim)))
   const claim = Option.firstSomeOf([vectorClaim, plan.graph ? Option.fromUndefinedOr(r.graph.witness.get(doc)) : Option.none()])
+  const signals = {
+    bm25: located && { score: located.score, rank: r.bm25Documents.rank(located.score), start: bm25Start },
+    vector: Option.getOrUndefined(
+      Option.map(found, ({ list, hit }) => ({
+        cosine: hit.cosine,
+        rank: list.rank(hit.cosine),
+        match: hit.match,
+        claimId: Option.getOrUndefined(Option.map(vectorClaim, fact => fact.id)),
+        start: Option.getOrUndefined(Option.map(vectorClaim, fact => fact.evidence[0]!.start)),
+      }))
+    ),
+    entity: degree === undefined ? undefined : { degree, rank: r.graph.degree.rank(degree), start: r.graph.start.get(doc) },
+  }
   return {
     ...documentRef(index, doc),
+    start: Option.getOrUndefined(hitLocation(signals)),
     rrf: plan.fused ? r.fusedDocuments.scores.get(doc) : undefined,
-    signals: {
-      bm25: located && { score: located.score, rank: r.bm25Documents.rank(located.score), start: located.start },
-      vector: Option.getOrUndefined(
-        Option.map(found, ({ list, hit }) => ({
-          cosine: hit.cosine,
-          rank: list.rank(hit.cosine),
-          match: hit.match,
-          claimId: Option.getOrUndefined(Option.map(vectorClaim, fact => fact.id)),
-          start: Option.getOrUndefined(Option.map(vectorClaim, fact => fact.evidence[0]!.start)),
-        }))
-      ),
-      entity: degree === undefined ? undefined : { degree, rank: r.graph.degree.rank(degree), start: r.graph.start.get(doc) },
-    },
+    signals,
     claim: Option.getOrUndefined(claim),
   }
 }
@@ -342,7 +436,9 @@ export const search = Effect.fn("ExoIndex.search")(function* (input: SearchInput
   const plan = PLANS[input.mode]
   const endpoints = Option.map(Option.fromUndefinedOr(input.scope?.entity), name => new Set(resolveEntity(index, name, inScope).map(e => e.entityId)))
   const allowedClaim = claimFilter(index, inScope, input.relation, endpoints)
-  const lexical = plan.bm25 ? bm25(index, input.query, input.mode !== "text", inScope, allowedClaim) : { documents: new Map<number, Located>(), claims: new Map<number, number>() }
+  const lexical = plan.bm25
+    ? bm25(index, input.query, input.mode !== "text", inScope, allowedClaim)
+    : { documents: new Map<number, Located>(), claims: new Map<number, number>(), bodyStems: [] }
   const matches = plan.graph ? resolveEntity(index, input.query, inScope, input.type) : []
   const graph = graphSearch(index, matches, inScope, allowedClaim, input.relation)
 
@@ -371,7 +467,7 @@ export const search = Effect.fn("ExoIndex.search")(function* (input: SearchInput
     found: lists.documents,
   }))
   const vectorClaims = Option.map(semantic.lists, lists => ranking(lists.claims))
-  const bm25Documents = { ...ranking(new Map([...lexical.documents].map(([doc, located]) => [doc, located.score]))), located: lexical.documents }
+  const bm25Documents = { ...ranking(new Map([...lexical.documents].map(([doc, located]) => [doc, located.score]))), located: lexical.documents, bodyStems: lexical.bodyStems }
   const bm25Claims = ranking(lexical.claims)
   const results: Results = {
     bm25Documents,

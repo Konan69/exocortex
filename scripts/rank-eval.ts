@@ -24,6 +24,7 @@ const Output = Schema.fromJsonString(Schema.Struct({
   generation: Schema.String,
   hits: Schema.Array(Schema.Struct({
     documentId: Schema.String,
+    start: Schema.optional(Schema.Int),
     signals: Schema.Struct({
       bm25: Schema.optional(Schema.Struct({ start: Schema.optional(Schema.Int) })),
       vector: Schema.optional(Schema.Struct({ start: Schema.optional(Schema.Int) })),
@@ -86,7 +87,7 @@ const program = Effect.gen(function*() {
     let located = false
     if (gold.start !== undefined) {
       const hit = hits.find(h => gold.relevant[h.documentId] === 2)
-      const at = hit?.signals.bm25?.start ?? hit?.signals.vector?.start
+      const at = hit?.start ?? hit?.signals.bm25?.start ?? hit?.signals.vector?.start
       if (hit !== undefined && at !== undefined) {
         const excerpt = yield* cli("show", hit.documentId, "--at", String(at), "--generation", generation)
         const { content, start } = (yield* Schema.decodeUnknownEffect(Excerpt)(excerpt)).result

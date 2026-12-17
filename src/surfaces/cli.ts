@@ -68,15 +68,13 @@ const scopeOf = (values: Values) => {
   return Object.keys(scope).length ? { scope } : {}
 }
 
-const locationOf = (signals: {
-  readonly bm25?: { readonly start?: number }
-  readonly vector?: { readonly start?: number }
-  readonly entity?: { readonly start?: number }
-}): Option.Option<number> =>
-  Option.fromUndefinedOr(signals.bm25?.start).pipe(
-    Option.orElse(() => Option.fromUndefinedOr(signals.vector?.start)),
-    Option.orElse(() => Option.fromUndefinedOr(signals.entity?.start))
-  )
+const DISTINCT_PASSAGE_GAP = 1200
+
+const secondaryOffset = (primary: number | undefined, offset: number | undefined) => {
+  if (offset === undefined) return ""
+  if (primary !== undefined && Math.abs(offset - primary) <= DISTINCT_PASSAGE_GAP) return ""
+  return ` --at ${offset}`
+}
 
 const signals = (parts: ReadonlyArray<string | undefined>) => parts.filter(part => part !== undefined).join(" · ")
 const fixed = (n: number, digits: number) => n.toFixed(digits)
@@ -147,13 +145,13 @@ const CAPABILITY_COMMANDS = {
         )
       if (out.hits.length && out.mode !== "claims") lines.push("\nSources")
       for (const hit of out.mode === "claims" ? [] : out.hits) {
-        const at = locationOf(hit.signals)
-        const atText = Option.match(at, { onNone: () => "", onSome: offset => ` --at ${offset}` })
+        const atText = Option.match(Option.fromUndefinedOr(hit.start), { onNone: () => "", onSome: offset => ` --at ${offset}` })
         lines.push(
           `${hit.title} [${hit.documentId}]${atText} · ${hit.words}w${hit.pending ? " · unmapped" : ""}\n  ${signals([
-            hit.signals.bm25 && `bm25 ${fixed(hit.signals.bm25.score, 2)} #${hit.signals.bm25.rank}`,
-            hit.signals.vector && `cos ${fixed(hit.signals.vector.cosine, 3)} #${hit.signals.vector.rank} (${hit.signals.vector.match})`,
-            hit.signals.entity && `entity degree ${hit.signals.entity.degree} #${hit.signals.entity.rank}`,
+            hit.signals.bm25 && `bm25 ${fixed(hit.signals.bm25.score, 2)} #${hit.signals.bm25.rank}${secondaryOffset(hit.start, hit.signals.bm25.start)}`,
+            hit.signals.vector &&
+              `cos ${fixed(hit.signals.vector.cosine, 3)} #${hit.signals.vector.rank} (${hit.signals.vector.match}${secondaryOffset(hit.start, hit.signals.vector.start)})`,
+            hit.signals.entity && `entity degree ${hit.signals.entity.degree} #${hit.signals.entity.rank}${secondaryOffset(hit.start, hit.signals.entity.start)}`,
             hit.rrf === undefined ? undefined : `rrf ${fixed(hit.rrf, 4)}`,
           ])}`
         )
