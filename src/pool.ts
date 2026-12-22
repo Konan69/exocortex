@@ -8,6 +8,7 @@ import { ReadErrorSchema } from "./read/errors.ts"
 import { hash } from "./read-index.ts"
 import { projectRoot } from "./root.ts"
 import { type CallTool, CapabilityCallError, InvokeOutcome, invokerOf, outcomeOf, settle } from "./surfaces/invoker.ts"
+import { logToolCall } from "./tool-log.ts"
 
 export const CapabilityRequest = Schema.Struct({ name: Schema.String, input: Schema.Unknown, generation: Schema.optional(Schema.String) })
 export type CapabilityRequest = typeof CapabilityRequest.Type
@@ -135,7 +136,22 @@ async function callReader(request: CapabilityRequest) {
   return settle(await Effect.runPromise(Schema.decodeUnknownEffect(OutcomeText)(text)))
 }
 
-export const callCapability = (name: string, input: unknown, generation?: string): Promise<unknown> =>
-  Bun.isStandaloneExecutable && process.env.HELIX_URL?.startsWith("file:")
+export const callCapability = (name: string, input: unknown, generation?: string): Promise<unknown> => {
+  const startedAt = Date.now()
+  const call = Bun.isStandaloneExecutable && process.env.HELIX_URL?.startsWith("file:")
     ? callReader(generation === undefined ? { name, input } : { name, input, generation })
     : callLocal(name, input, generation)
+  return call.then(
+    value => {
+      logToolCall({ tool: name, input, ok: true, durationMs: Date.now() - startedAt })
+      return value
+    },
+    (error: unknown) => {
+      const failure = error instanceof CapabilityCallError
+        ? { errorTag: error.tag, errorMessage: error.message, errorDetail: error.detail }
+        : { errorMessage: error instanceof Error ? error.message : String(error) }
+      logToolCall({ tool: name, input, ok: false, durationMs: Date.now() - startedAt, ...failure })
+      throw error
+    },
+  )
+}

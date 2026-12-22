@@ -5,6 +5,7 @@ import { wireFailureSchema } from "rat-stack/packages/capability/src/wire-failur
 import {
   type AnyCapability, type CallTool, catalogSearch, catalogTypes, failureSchemaOf, InvokeOutcome, outcomeOf, SearchResult,
 } from "./invoker.ts"
+import { logToolCall } from "../tool-log.ts"
 
 const HostFailure = Schema.TaggedStruct("HostFailure", { message: Schema.String })
 
@@ -55,10 +56,20 @@ export const mcpLayer = (
   ])))
   const discovery = Toolkit.make(catalog)
   const discoveryHandlers = discovery.toLayer({
-    catalog: ({ query, limit, offset }) =>
-      Effect.succeed(query === undefined
+    catalog: (parameters) => {
+      const startedAt = Date.now()
+      const { query, limit, offset } = parameters
+      return Effect.succeed(query === undefined
         ? { declarations: catalogTypes(capabilities) }
-        : { search: catalogSearch(capabilities, query, limit, offset) }),
+        : { search: catalogSearch(capabilities, query, limit, offset) }).pipe(
+          Effect.tap(() => Effect.sync(() => logToolCall({
+            tool: "catalog",
+            input: parameters,
+            ok: true,
+            durationMs: Date.now() - startedAt,
+          }))),
+        )
+    },
   })
   return McpServer.layerStdio({
     name,
