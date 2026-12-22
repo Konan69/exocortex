@@ -4,6 +4,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { spawnSync } from "node:child_process"
+import { parseArgs } from "node:util"
 import { TwitterClient } from "@steipete/bird"
 
 const home = homedir()
@@ -114,10 +115,30 @@ function normalize(t) {
 }
 
 if (import.meta.main) {
-  const path = join(home, "<bookmarks.jsonl>")
+  const envFile = join(import.meta.dirname, "..", ".env")
+  if (existsSync(envFile)) process.loadEnvFile(envFile)
+  const { values, positionals } = parseArgs({
+    args: process.argv.slice(2),
+    allowPositionals: true,
+    options: {
+      jsonl: { type: "string" },
+      skip: { type: "string" },
+      cookies: { type: "string" },
+    },
+  })
+  const expandHome = value => {
+    if (value === "~") return home
+    return value.startsWith("~/") ? join(home, value.slice(2)) : value
+  }
+  const configuredPath = (flag, envName) => {
+    const raw = (flag ?? process.env[envName] ?? "").trim()
+    return raw ? expandHome(raw) : undefined
+  }
+  const path = configuredPath(values.jsonl ?? positionals[0], "EXO_BOOKMARKS_JSONL")
+  if (!path) throw Error("Missing bookmarks JSONL path. Pass [jsonl] / --jsonl or set EXO_BOOKMARKS_JSONL.")
   const file = path + ".context.jsonl"
-  const deletions = join(home, "<tombstones.json>")
-  const skipped = new Set(existsSync(deletions) ? JSON.parse(read(deletions)) : [])
+  const deletions = configuredPath(values.skip, "EXO_BOOKMARKS_SKIP")
+  const skipped = new Set(deletions && existsSync(deletions) ? JSON.parse(read(deletions)) : [])
   const prior = new Map((existsSync(file) ? lines(file) : []).filter(r => !skipped.has(r.id)).map(r => [r.id, r]))
   let pruned = false
   for (const row of prior.values()) {
@@ -136,9 +157,18 @@ if (import.meta.main) {
   if (pruned) save()
   const fresh = lines(path).filter(post => !skipped.has(post.id) && prior.get(post.id)?.input !== inputHash(post))
   if (!fresh.length) process.exit(0)
-  const credentials = read(join(home, "<x-cookies>")).split("\n")
-  const cookie = key => credentials.find(line => line.startsWith(key + "="))?.slice(key.length + 1).trim()
-  const client = new TwitterClient({ cookies: { authToken: cookie("auth_token"), ct0: cookie("ct0") } })
+  let authToken = process.env.EXO_X_AUTH_TOKEN?.trim()
+  let ct0 = process.env.EXO_X_CT0?.trim()
+  if (!authToken || !ct0) {
+    const cookiesPath = configuredPath(values.cookies, "EXO_X_COOKIES")
+    if (!cookiesPath) throw Error("Missing X credentials. Set EXO_X_AUTH_TOKEN and EXO_X_CT0, or pass --cookies / set EXO_X_COOKIES.")
+    const credentials = read(cookiesPath).split("\n")
+    const cookie = key => credentials.find(line => line.startsWith(key + "="))?.slice(key.length + 1).trim()
+    authToken ||= cookie("auth_token")
+    ct0 ||= cookie("ct0")
+  }
+  if (!authToken || !ct0) throw Error("X credentials must provide both auth_token and ct0")
+  const client = new TwitterClient({ cookies: { authToken, ct0 } })
   for (const post of fresh) {
     const posts = new Map()
     const pages = new Set([post.id])

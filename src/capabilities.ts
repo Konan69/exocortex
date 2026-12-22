@@ -76,7 +76,7 @@ export const show = implement(
     output: Schema.Struct({ result: ShowOutput }),
     failure: failing(DocumentNotFound, OffsetOutsideSource),
     annotations: reading,
-    guide: { job: "read the passage around an offset", example: { id: "yt-aBPWCdaJJqA", at: 41971 } },
+    guide: { job: "read the passage around an offset", example: { id: "demo:greenhouse-irrigation", at: 0 } },
   }),
   input => Read.show(input).pipe(Effect.map(result => ({ result })))
 )

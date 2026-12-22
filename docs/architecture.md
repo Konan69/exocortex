@@ -85,5 +85,5 @@ Reads do not query HelixDB on the hot path. Every read operation is defined once
 | `src/stream.ts` | Line-delimited JSON capability stream over stdio. |
 | `src/helix.ts` | Effect `Helix` service with split tagged errors (`HelixUnavailable`, `HelixHttp`, `HelixDecode`, `IndexBlocked`, `HelixStartFailed`), success-only caching, embedded disk handles, and HTTP transport. |
 | `src/ai.ts` | Effect `Models` service wrapping OpenRouter generation, Jev decisions, success-cached context limits, and Workers AI embeddings (`src/ai/retrieval.ts`). |
-| `src/bookmarks.ts` | Field Theory bookmark import, thread context assembly, Jev category/salience labels, and tombstones. |
+| `src/bookmarks.ts` | X bookmark import, thread context assembly, optional Jev category/salience labels, and tombstones. |
 | `src/cli.ts` | Effect CLI definitions for write, ontology, activation, embedding, and bookmark commands. |

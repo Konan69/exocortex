@@ -58,7 +58,7 @@ Measured on a live 4,278-document generation (67,422 verified entities, 48,651 a
 | `exo stream` (`search --mode text`) | `3.68 ms` median, `2.22 ms` min, `8.48 ms` p95 | 40 warmed local BM25 queries over persistent `exo stream` |
 | `exo stream` (`grep --fixed`) | `18.37 ms` median, `14.84 ms` min | 20 warmed fixed-string source scans over persistent `exo stream` |
 | Fresh `dist/exo` CLI via Unix-socket reader | `35.9 ms` `show --at`, `44.0 ms` `search --mode text`, `53.5 ms` `grep --fixed` (medians) | Fresh compiled-binary spawns including Bun startup and process exit |
-| Ranking eval (`scripts/rank-eval.ts`) | `0.709` nDCG@10, `0.931` MRR, `0.522` recall@10 | 40 graded queries in `fixtures/eval/gold.jsonl` via `dist/exo search --json` (BM25 + Qwen3-0.6B cosine + RRF `k=60`, zero tuned heuristics) |
+| Ranking eval (`scripts/rank-eval.ts`) | `0.709` nDCG@10, `0.931` MRR, `0.522` recall@10 | 40 graded queries on a private corpus gold set via `dist/exo search --json` (BM25 + Qwen3-0.6B cosine + RRF `k=60`, zero tuned heuristics) |
 
 ### Labeled claim evaluation
 
@@ -70,7 +70,7 @@ bun scripts/eval.ts /path/to/human-labeled-claims.jsonl [generation-id]
 
 ### Retrieval ranking evaluation
 
-`scripts/rank-eval.ts` runs the compiled `dist/exo` binary against `fixtures/eval/gold.jsonl` (40 graded name, topic, question, and known-item queries), recording `nDCG@10`, `recall@10` of grade-2 documents, `MRR`, and median end-to-end CLI latency. Exact verbatim passage lookup is handled by `exo grep` rather than a synthetic passage ranking benchmark.
+`scripts/rank-eval.ts` runs the compiled `dist/exo` binary against a graded gold JSONL file (defaulting to `EXO_EVAL_GOLD` or the synthetic `fixtures/eval/gold.jsonl`, or `--gold <file>`), recording `nDCG@10`, `recall@10` of grade-2 documents, `MRR`, and median end-to-end CLI latency. Exact verbatim passage lookup is handled by `exo grep` rather than a synthetic passage ranking benchmark.
 
 ```sh
 bun run build

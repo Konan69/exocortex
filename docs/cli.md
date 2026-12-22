@@ -13,9 +13,17 @@ Copy `.env.example` to `.env`. Personal keys, tenant names, backups, and `.exo/`
 | `HELIX_URL` | No | `http://localhost:6972` | Helix HTTP URL or `file:///absolute/path/to/db` for embedded disk mode. Setting this prevents auto-starting local `helix start dev`. |
 | `HELIXDB_EMBEDDED_NODE_PACKAGE` | For embedded Linux builds | None | Path printed by `scripts/build-helix.sh` pointing to the locally compiled embedded addon. |
 | `EXO_MODEL` | No | `z-ai/glm-5.3-flash` | OpenRouter writer model for extraction and ontology drafting. |
+| `EXO_JEV_MODEL` | No | `typesafe/jev-1.13` | OpenRouter Jev decision model for extraction, mapping, and identity verification. |
 | `EXO_JEV_CONCURRENCY` | No | `64` | Maximum concurrent Jev decision requests. |
 | `EXO_LLM_CONCURRENCY` | No | `32` | Maximum concurrent writer generation and verification document workers. |
 | `EXO_CF_ACCOUNT_ID` | For `embed` and `--mode vector` | None | Cloudflare account ID paired with a personal Wrangler login for Qwen3-Embedding-0.6B. |
+| `EXO_MCP_LOG` | No | `~/.cache/exo/mcp-log.sqlite` | Absolute SQLite path for tool-call and error logging across read surfaces, or `off` to disable. |
+| `EXO_EVAL_GOLD` | No | `fixtures/eval/gold.jsonl` | Default gold JSONL file for `scripts/rank-eval.ts` when `--gold` is omitted. |
+| `EXO_BOOKMARKS_JSONL` | For `exo bookmarks` (unless passed as `[jsonl]`) | None | Default bookmarks JSONL file for `exo bookmarks` and `scripts/enrich-bookmarks.mjs`. |
+| `EXO_BOOKMARKS_LABELS` | No | None | Optional Jev category/salience labels JSONL file for `exo bookmarks` (`--labels` overrides). |
+| `EXO_BOOKMARKS_SKIP` | No | None | Optional tombstone IDs JSON file for `exo bookmarks` and `scripts/enrich-bookmarks.mjs` (`--skip` overrides). |
+| `EXO_BOOKMARKS_DB` | No | None | Optional companion SQLite database with bookmark links, quotes, and article text (`--ftdb` overrides). |
+| `EXO_X_COOKIES` | For `scripts/enrich-bookmarks.mjs` (or `EXO_X_AUTH_TOKEN` + `EXO_X_CT0`) | None | Path to a `key=value` file with `auth_token` and `ct0` for thread enrichment (`--cookies` overrides). |
 
 ## Write and lifecycle commands
 
@@ -29,7 +37,7 @@ Copy `.env.example` to `.env`. Personal keys, tenant names, backups, and `.exo/`
 | `exo ingest <directory> [--ontology <file>] [--replace]` | Extract new sources, merge them with the active generation, build a new generation, and activate it atomically. `--replace` is required when an existing document ID has changed text. |
 | `exo activate <generation-id>` | Verify a finished generation against its stored records and prior active corpus, materialize its read index, and swap `KnowledgeHead` atomically. |
 | `exo embed [--generation <id>]` | Index document titles and supported claim statements (plus optional phrases from `.exo/<tenant-sha256>/retrieval-context.json`) using Cloudflare Workers AI. |
-| `exo bookmarks [jsonl] [--labels <file>] [--skip <file>] [--ftdb <file>] [--replace] [--graph] [--limit <n>] [--dry-run]` | Import Field Theory X bookmarks as pending sources, apply Jev category/salience labels, retire tombstones, and extract pending article bookmarks with `--graph`. |
+| `exo bookmarks [jsonl] [--labels <file>] [--skip <file>] [--ftdb <file>] [--replace] [--graph] [--limit <n>] [--dry-run]` | Import X bookmarks as pending sources, apply optional Jev category/salience labels, retire tombstones, and extract pending bookmarks with text with `--graph`. |
 
 ## Read commands
 
@@ -142,5 +150,5 @@ Set `HELIXDB_EMBEDDED_NODE_PACKAGE` to the printed path and set `HELIX_URL=file:
 
 - Run `exo bookmarks --dry-run` before publishing to inspect counts (`added`, `replaced`, `updatedMetadata`, `retired`).
 - If a bookmark refresh would overwrite a document that already has a verified extraction, `exo bookmarks` stops with `PendingReplacement`, including during `--dry-run`. Extract and verify the new revision first.
-- Run `exo bookmarks --graph [--limit <n>]` to extract pending bookmarks that contain full article text. If `OPENROUTER_API_KEY` is unset, the command reports the pending count and exits `0`.
+- Run `exo bookmarks --graph [--limit <n>]` to extract pending bookmarks with post, quote or article text. If `OPENROUTER_API_KEY` is unset, the command reports the pending count and exits `0`.
 - The separate SQLite reader under `reader/server.py` remains unchanged.

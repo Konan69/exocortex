@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { Effect, Option, Schema } from "effect"
+import { Settings } from "./config.ts"
 import { io } from "./extraction.ts"
 import { Bookmark, BookmarkPost, BookmarkSection, canonicalJSON, defined, digest, type Source } from "./knowledge.ts"
 
@@ -21,10 +22,18 @@ const FtRow = Schema.Struct({
   article_text: Schema.NullOr(Schema.String),
 })
 
-const pathOf = (value: Option.Option<string>, fallback: string) => {
-  const path = Option.getOrElse(value, () => fallback)
-  return path === "~" ? homedir() : path.startsWith("~/") ? join(homedir(), path.slice(2)) : path
+const expandHome = (path: string) => {
+  if (path === "~") return homedir()
+  return path.startsWith("~/") ? join(homedir(), path.slice(2)) : path
 }
+const resolvePath = (value: Option.Option<string>, fallback: Option.Option<string>) =>
+  Option.map(
+    Option.orElse(
+      Option.flatMap(value, raw => Option.some(raw.trim()).pipe(Option.filter(trimmed => trimmed.length > 0))),
+      () => fallback,
+    ),
+    expandHome,
+  )
 const byline = ({ authorHandle, authorName }: typeof BookmarkPost.Type) =>
   authorHandle ? `${authorName || authorHandle} (@${authorHandle})` : authorName || "unknown"
 const emptyIfMissing = async (path: string) => await Bun.file(path).exists() ? Bun.file(path).text() : ""
@@ -32,29 +41,43 @@ const emptyIfMissing = async (path: string) => await Bun.file(path).exists() ? B
 export const readBookmarks = Effect.fn("readBookmarks")(function*(options: {
   jsonl: Option.Option<string>; labels: Option.Option<string>; skip: Option.Option<string>; ftdb: Option.Option<string>
 }) {
-  const sourcePath = pathOf(options.jsonl, "<bookmarks.jsonl>")
-  const labelsPath = pathOf(options.labels, "<labels.jsonl>")
-  const skipPath = pathOf(options.skip, "<tombstones.json>")
-  const dbPath = pathOf(options.ftdb, "<bookmarks.db>")
+  const settings = yield* Settings
+  const sourcePath = yield* Option.match(resolvePath(options.jsonl, settings.bookmarks.jsonl), {
+    onNone: () => Effect.fail(new Error("Missing bookmarks JSONL path. Pass [jsonl] or set EXO_BOOKMARKS_JSONL.")),
+    onSome: Effect.succeed,
+  })
+  const labelsPath = resolvePath(options.labels, settings.bookmarks.labels)
+  const skipPath = resolvePath(options.skip, settings.bookmarks.skip)
+  const dbPath = resolvePath(options.ftdb, settings.bookmarks.db)
   const SOURCE = Schema.fromJsonString(Bookmark)
   const LABEL = Schema.fromJsonString(Label)
   const sourceLines = (yield* io(() => Bun.file(sourcePath).text())).split("\n")
-  const labelLines = (yield* io(() => emptyIfMissing(labelsPath))).split("\n").filter(line => line.trim())
+  const labelText = yield* Option.match(labelsPath, {
+    onNone: () => Effect.succeed(""),
+    onSome: path => io(() => emptyIfMissing(path)),
+  })
+  const labelLines = labelText.split("\n").filter(line => line.trim())
   const labels = new Map((yield* Schema.decodeUnknownEffect(Schema.Array(LABEL))(labelLines)).map(row => [row.id, row]))
-  const tombstones = yield* io(() => emptyIfMissing(skipPath))
+  const tombstones = yield* Option.match(skipPath, {
+    onNone: () => Effect.succeed(""),
+    onSome: path => io(() => emptyIfMissing(path)),
+  })
   const retired = new Set((yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Schema.String)))(tombstones || "[]")).map(id => `x:${id}`))
-  const extras = yield* io(async () => {
-    if (!(await Bun.file(dbPath).exists())) return []
-    using db = new Database(dbPath, { readonly: true })
-    return Schema.decodeUnknownSync(Schema.Array(FtRow))(db.query(
-      "SELECT id, links_json, quoted_tweet_json, article_title, article_text FROM bookmarks",
-    ).all())
+  const extras = yield* Option.match(dbPath, {
+    onNone: () => Effect.succeed<ReadonlyArray<typeof FtRow.Type>>([]),
+    onSome: path => io(async () => {
+      if (!(await Bun.file(path).exists())) return []
+      using db = new Database(path, { readonly: true })
+      return Schema.decodeUnknownSync(Schema.Array(FtRow))(db.query(
+        "SELECT id, links_json, quoted_tweet_json, article_title, article_text FROM bookmarks",
+      ).all())
+    }),
   })
   const byId = new Map(extras.map(row => [row.id, row]))
   const contextPath = sourcePath + ".context.jsonl"
   const contextLines = (yield* io(() => emptyIfMissing(contextPath))).split("\n").filter(Boolean)
   const context = new Map((yield* Schema.decodeUnknownEffect(Schema.Array(Schema.fromJsonString(Enrichment)))(contextLines)).map(r => [r.id, r]))
-  const rows = new Map<string, { source: Source; article: boolean; enriched: boolean; hasArticleText: boolean; reviewed: boolean; removedQuote: boolean }>()
+  const rows = new Map<string, { source: Source; extractable: boolean; enriched: boolean; hasArticleText: boolean; reviewed: boolean; removedQuote: boolean }>()
   let skipped = 0
   for (const [index, line] of sourceLines.entries()) {
     if (!line.trim()) continue
@@ -88,7 +111,7 @@ export const readBookmarks = Effect.fn("readBookmarks")(function*(options: {
     const title = !removedQuote && supplement?.sections.length === sections.length ? supplement.title : undefined
     const articleText = extra?.article_text ?? ""
     const parts = [{ path: sourcePath, locator: `line ${index + 1}`, hash: digest(line) }]
-    if (extra) parts.push({ path: dbPath, locator: `bookmarks:${post.id}`, hash: digest(canonicalJSON(extra)) })
+    if (extra && Option.isSome(dbPath)) parts.push({ path: dbPath.value, locator: `bookmarks:${post.id}`, hash: digest(canonicalJSON(extra)) })
     const content = [
       `Author: ${byline(post)}`,
       post.text,
@@ -99,7 +122,7 @@ export const readBookmarks = Effect.fn("readBookmarks")(function*(options: {
     ].filter(Boolean).join("\n\n").toWellFormed()
     rows.set(id, {
       removedQuote, reviewed: onlyLink || supplement?.category !== undefined,
-      article: articleText.trim().length > 200,
+      extractable: !onlyLink,
       enriched: extra !== undefined,
       hasArticleText: Boolean(articleText.trim()),
       source: defined({

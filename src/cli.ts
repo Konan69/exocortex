@@ -97,7 +97,7 @@ const bookmarksCommand = Command.make("bookmarks", {
   const records = Option.isSome(current) ? yield* Graph.generationRecords(current.value, onlyBookmarks ? { kinds: ["x_bookmark"], sources: [], documents: [] } : undefined) : []
   const combined = new Map(records.map(record => [record.source.id, record]))
   if (input.graph) {
-    const pending = records.filter(record => !hasExtraction(record) && rows.get(record.source.id)?.article)
+    const pending = records.filter(record => !hasExtraction(record) && rows.get(record.source.id)?.extractable)
     const selected = Option.isSome(input.limit) ? pending.slice(0, input.limit.value) : pending
     if (Option.isNone(current) || input.dryRun || !selected.length || !canExtract) {
       yield* print({ pending: pending.length, selected: selected.length, extracted: 0 })
@@ -150,7 +150,7 @@ const bookmarksCommand = Command.make("bookmarks", {
     previous: { generation, records }, retired: retirements,
   })
   yield* Graph.activate(next.id, current.value)
-})).pipe(Command.withDescription("Import X bookmarks and extract pending article bookmarks"))
+})).pipe(Command.withDescription("Import X bookmarks and extract pending bookmarks with text"))
 
 const streamCommand = Command.make("stream", {}, () => stream).pipe(Command.withDescription("Send one JSON capability request { name, input, generation? } per line. Returns one JSON outcome { _tag: Ok, value } or { _tag: Err, tag, error } per line."))
 

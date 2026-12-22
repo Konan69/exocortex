@@ -19,13 +19,19 @@ export class Settings extends Context.Service<Settings, {
   /** readers run without a model key */
   readonly openRouterKey: Option.Option<Redacted.Redacted<string>>
   readonly cfAccount: Option.Option<string>
+  readonly bookmarks: {
+    readonly jsonl: Option.Option<string>
+    readonly labels: Option.Option<string>
+    readonly skip: Option.Option<string>
+    readonly db: Option.Option<string>
+  }
 }>()("exo/Settings") {
   static readonly layer = Layer.effect(Settings, Effect.gen(function*() {
     const helixUrl = yield* Config.option(Config.String("HELIX_URL"))
     return Settings.of({
       helixUrl: Option.getOrElse(helixUrl, () => "http://localhost:6972"),
       helixExternal: Option.isSome(helixUrl),
-      jevModel: "typesafe/jev-1.13",
+      jevModel: yield* Config.String("EXO_JEV_MODEL").pipe(Config.withDefault("typesafe/jev-1.13")),
       jevConcurrency: yield* Config.Int("EXO_JEV_CONCURRENCY").pipe(Config.withDefault(64)),
       writerModel: yield* Config.String("EXO_MODEL").pipe(Config.withDefault("z-ai/glm-5.3-flash")),
       writerConcurrency: yield* Config.Int("EXO_LLM_CONCURRENCY").pipe(Config.withDefault(32)),
@@ -33,6 +39,12 @@ export class Settings extends Context.Service<Settings, {
       tenant: yield* nonEmpty("EXO_TENANT"),
       openRouterKey: Option.map(yield* nonEmpty("OPENROUTER_API_KEY"), Redacted.make),
       cfAccount: yield* nonEmpty("EXO_CF_ACCOUNT_ID"),
+      bookmarks: {
+        jsonl: yield* nonEmpty("EXO_BOOKMARKS_JSONL"),
+        labels: yield* nonEmpty("EXO_BOOKMARKS_LABELS"),
+        skip: yield* nonEmpty("EXO_BOOKMARKS_SKIP"),
+        db: yield* nonEmpty("EXO_BOOKMARKS_DB"),
+      },
     })
   }))
 }

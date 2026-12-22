@@ -3,13 +3,22 @@
 // one-hit-per-document view. Prints nDCG@10 (primary), recall@10 of grade-2 documents, MRR, passage accuracy and latency.
 //   bun run build && bun scripts/rank-eval.ts <label> [--baseline <label>] [--gold <file>] [-- extra exo search flags]
 // Each run is saved to .audit/rank-eval/<label>.json; --baseline prints the per-query change against an earlier run.
-import { join } from "node:path"
+import { existsSync } from "node:fs"
+import { homedir } from "node:os"
+import { isAbsolute, join } from "node:path"
 import { BunRuntime, BunServices } from "@effect/platform-bun"
-import { Array as Arr, Clock, Console, Effect, FileSystem, Number as Num, Order, Schema } from "effect"
+import { Array as Arr, Clock, Config, Console, Effect, FileSystem, Number as Num, Option, Order, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 
 const ROOT = join(import.meta.dir, "..")
+const envFile = join(ROOT, ".env")
+if (existsSync(envFile)) process.loadEnvFile(envFile)
 const K = 10
+
+const expandPath = (value: string) => {
+  const expanded = value === "~" ? homedir() : value.startsWith("~/") ? join(homedir(), value.slice(2)) : value
+  return isAbsolute(expanded) ? expanded : join(ROOT, expanded)
+}
 
 const Gold = Schema.Struct({
   id: Schema.String,
@@ -70,8 +79,14 @@ const program = Effect.gen(function*() {
   const baselineAt = own.indexOf("--baseline")
   const baselineLabel = baselineAt >= 0 ? own[baselineAt + 1] : undefined
 
+  const envGold = yield* Config.option(Config.String("EXO_EVAL_GOLD")).pipe(
+    Config.map(Option.flatMap(value => Option.some(value.trim()).pipe(Option.filter(trimmed => trimmed.length > 0)))),
+  )
   const goldAt = own.indexOf("--gold")
-  const files = goldAt >= 0 ? [own[goldAt + 1]!] : [join(ROOT, "fixtures/eval/gold.jsonl")]
+  if (goldAt >= 0 && !own[goldAt + 1]) return yield* Effect.fail(new Error("--gold requires a file path"))
+  const files = goldAt >= 0
+    ? [own[goldAt + 1]!]
+    : [Option.match(envGold, { onNone: () => join(ROOT, "fixtures/eval/gold.jsonl"), onSome: expandPath })]
   const inputs = yield* Effect.forEach(files, file => fs.readFileString(file))
   const lines = inputs.join("\n").split("\n").filter(line => line.trim())
   const golds = yield* Effect.forEach(lines, (line) => Schema.decodeUnknownEffect(Schema.fromJsonString(Gold))(line))

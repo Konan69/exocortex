@@ -1,0 +1,6 @@
+{"id":"q01","query":"Maple Seed Library","flags":[],"type":"name","relevant":{"demo:seed-library":2},"note":"Direct match on the seed lending library note."}
+{"id":"q02","query":"drip irrigation","flags":[],"type":"topic","relevant":{"demo:greenhouse-irrigation":2,"demo:garden-sensors":1,"demo:rainwater-tank":1,"demo:solar-greenhouse":1},"note":"Drip irrigation setup is direct; pump, tank, and rainwater irrigation notes are partial."}
+{"id":"q03","query":"how does rainwater get filtered before reaching the tomatoes","flags":[],"type":"question","relevant":{"demo:greenhouse-irrigation":2,"demo:rainwater-tank":2},"note":"Both the roof mesh filter and tank-to-drip sediment filter answer this directly."}
+{"id":"q04","query":"soil moisture sensors","flags":[],"type":"topic","relevant":{"demo:garden-sensors":2,"demo:greenhouse-irrigation":1},"note":"Sensor monitoring and pump trigger are direct; watering schedule adjustment is partial."}
+{"id":"q05","query":"when does greenhouse ventilation open","flags":[],"type":"question","relevant":{"demo:solar-greenhouse":2},"note":"Ventilation threshold of 28 degrees Celsius is stated in solar-greenhouse."}
+{"id":"q06","query":"compost soil water retention","flags":[],"type":"topic","relevant":{"demo:compost-soil":2},"note":"Compost mixing and water retention are covered in compost-soil."}

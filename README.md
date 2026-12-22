@@ -16,7 +16,7 @@ Measured on a live 4,278-document corpus (67,422 verified entities and 48,651 ac
 | --- | --- | --- |
 | Streamed read latency (`exo stream`) | **`1.19 ms`** `show --at` · **`3.68 ms`** `search --mode text` · **`18.37 ms`** `grep --fixed` (medians) | Warm pooled `exo stream` over 40 `show`, 40 BM25 `search`, and 20 fixed-string `grep` calls |
 | Fresh CLI latency (`dist/exo`) | **`35.9 ms`** `show --at` · **`44.0 ms`** `search --mode text` · **`53.5 ms`** `grep --fixed` (medians) | Fresh process launches through the pooled Unix-socket reader, including Bun binary startup and exit |
-| Hybrid retrieval (40 graded queries) | **`0.709` nDCG@10** · **`0.931` MRR** · **`0.522` recall@10** | End-to-end `scripts/rank-eval.ts` on `fixtures/eval/gold.jsonl` (standard BM25 + Qwen3-0.6B cosine + RRF `k=60`, zero tuned heuristics) |
+| Hybrid retrieval (40 graded queries) | **`0.709` nDCG@10** · **`0.931` MRR** · **`0.522` recall@10** | End-to-end `scripts/rank-eval.ts` on a private 40-query gold set (`--gold` / `EXO_EVAL_GOLD`; synthetic demo queries live in `fixtures/eval/gold.jsonl`) |
 | Formal safety models (TLA+ / Everystate) | **4 models · `44,857` distinct states** | Zero state pruning; all 12 configs pass (4 safe models + 8 adversarial `*Broken` and `*Reachable` counterexamples) |
 | Static checks | **0 errors · 0 warnings** | `tsc --noEmit` + `effect-tsgo oxlint --type-aware --deny-warnings` across 32 files and 143 active rules (40 Rat Stack and anti-slop rules verified with planted failures) |
 | Core codebase | **~4,840 LOC TypeScript** + **211 LOC TLA+** | Bun + Effect 4 (`effect@4.1.2`) + Rat Stack capabilities + HelixDB 3.2.0 |
