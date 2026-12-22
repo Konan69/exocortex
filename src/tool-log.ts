@@ -36,9 +36,7 @@ const warnOnce = (message: string) => {
   process.stderr.write(`exo mcp log: ${message}\n`)
 }
 
-const openStore = (): Store => {
-  const setting = process.env.EXO_MCP_LOG?.trim()
-  const path = setting !== undefined && setting.length > 0 ? setting : DEFAULT_PATH
+const openStore = (path: string): Store => {
   if (!isAbsolute(path)) throw Error("EXO_MCP_LOG must be an absolute path")
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   try {
@@ -85,10 +83,11 @@ let store: Store | null | undefined
 
 const storeOf = (): Store | null => {
   const setting = process.env.EXO_MCP_LOG?.trim()
-  if (setting === undefined || setting.length === 0 || setting.toLowerCase() === "off") return null
+  if (setting?.toLowerCase() === "off") return null
+  const path = setting !== undefined && setting.length > 0 ? setting : DEFAULT_PATH
   if (store === undefined) {
     try {
-      store = openStore()
+      store = openStore(path)
     } catch (error) {
       warnOnce(`disabled: ${error instanceof Error ? error.message : String(error)}`)
       store = null
